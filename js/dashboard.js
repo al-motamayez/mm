@@ -625,7 +625,7 @@ async function readDashboardData(session) {
   } else if (["cutting", "sewing"].includes(session.role)) {
     let ordersQuery = supabaseClient
       .from("orders")
-      .select("id, customer_id, model_name, model_number, factory_model_code, client_model_code, model_type, cutting_mode, set_pricing_mode, tshirt_price, pants_price, component_quantities, delivered_components, component_cutting_data, sender_name, colors, color_names, color_size_distribution, production_type, work_stages, sizes, original_total_pieces, total_pieces, model_image_url, model_image_url_2, priority, archived_at, workflow_archived_at, status, created_at")
+      .select("id, customer_id, model_name, model_number, factory_model_code, client_model_code, model_type, cutting_mode, component_quantities, component_cutting_data, sewing_component_quantities, sewing_component_in_progress, sender_name, colors, color_names, color_size_distribution, production_type, work_stages, sizes, original_total_pieces, total_pieces, model_image_url, model_image_url_2, priority, archived_at, workflow_archived_at, status, created_at")
       .order("created_at", { ascending: false });
     ({ data: orders, error: ordersError } = await ordersQuery);
     if (ordersError?.code === "42703") {
@@ -642,9 +642,7 @@ async function readDashboardData(session) {
         code: ordersError.code || "",
         message: ordersError.message || String(ordersError)
       });
-      data.orderReadWarning = "تعذر تحميل بيانات الطلبات؛ تحقق من تشغيل أحدث ملف supabase/schema.sql وصلاحيات قاعدة البيانات. بقية بيانات اللوحة متاحة.";
-      orders = [];
-      ordersError = null;
+      throw new Error("تعذر تحميل بيانات الطلبات للمشرف. تأكد من تحديث supabase/schema.sql وصلاحيات قراءة بيانات القص والخياطة.");
     }
   } else {
     orders = [];
@@ -760,6 +758,10 @@ async function readDashboardData(session) {
       componentCuttingData: order.component_cutting_data && typeof order.component_cutting_data === "object"
         ? order.component_cutting_data
         : {},
+      sewingComponentQuantities: order.sewing_component_quantities && typeof order.sewing_component_quantities === "object"
+        ? order.sewing_component_quantities
+        : { tshirt: 0, pants: 0 },
+      sewingComponentInProgress: order.sewing_component_in_progress || "",
       deliveredComponents: order.delivered_components && typeof order.delivered_components === "object"
         ? order.delivered_components
         : { tshirt: 0, pants: 0 },
@@ -855,6 +857,8 @@ async function readDashboardData(session) {
       cuttingMode: ordersById.get(stage.order_id)?.cutting_mode || "shared",
       componentQuantities: ordersById.get(stage.order_id)?.component_quantities || { tshirt: 0, pants: 0 },
       componentCuttingData: ordersById.get(stage.order_id)?.component_cutting_data || {},
+      sewingComponentQuantities: ordersById.get(stage.order_id)?.sewing_component_quantities || { tshirt: 0, pants: 0 },
+      sewingComponentInProgress: ordersById.get(stage.order_id)?.sewing_component_in_progress || "",
       sewingStageStatus: stages.find((candidate) =>
         candidate.order_id === stage.order_id && ["sewing", "خياطة"].includes(candidate.stage_name)
       )?.status || "",
@@ -919,6 +923,8 @@ async function readDashboardData(session) {
         cuttingMode: order?.cutting_mode || "shared",
         componentQuantities: order?.component_quantities || { tshirt: 0, pants: 0 },
         componentCuttingData: order?.component_cutting_data || {},
+        sewingComponentQuantities: order?.sewing_component_quantities || { tshirt: 0, pants: 0 },
+        sewingComponentInProgress: order?.sewing_component_in_progress || "",
         colors: order?.colors || "",
         colorNames: {
           ...Object.fromEntries(parseColorPlyData(cuttingStage?.color_ply_data).map((entry) => [entry.color, entry.name]).filter(([, name]) => name)),
@@ -944,7 +950,7 @@ async function readDashboardData(session) {
         orderStatus: order?.status || "",
         supervisor: stage.worker_name || "—",
         originalQuantity: Number(order?.original_total_pieces ?? order?.total_pieces ?? 0),
-        target: stage.target_quantity || order?.total_pieces || 0,
+        target: stage.target_quantity ?? order?.total_pieces ?? 0,
         produced: stage.completed_quantity || 0,
         stageStatus: stage.status === "قيد التنفيذ" ? "قيد الخياطة" : stage.status,
         status: stage.status === "متاح للخياطة"
@@ -1371,8 +1377,11 @@ function cuttingOrderDetailsMarkup(item) {
   return `<header class="production-details-heading">${modelImageMarkup(item.modelImageUrls || item.modelImageUrl)}<div><small>تفاصيل أمر القص</small><h2>${escapeHtml(item.model || item.name || "موديل بدون اسم")}</h2><p>كود الموديل بالنظام: ${escapeHtml(item.factoryModelCode || "—")} · كود/رقم الموديل للعميل: ${escapeHtml(item.clientModelCode || "—")} · العميل: ${escapeHtml(item.client || "—")}</p></div>${statusTag(item.displayStatus || item.orderStatus || item.status)}</header>${productionDetailsTabsMarkup(sections)}`;
 }
 
+function setComponentLabel(component) {
+  return component === "tshirt" ? "التيشيرت" : "البنطلون";
+}
+
 function separateSetCuttingDetailsMarkup(item) {
-  const componentLabel = (component) => component === "tshirt" ? "التيشيرت" : "البنطلون";
   const components = ["tshirt", "pants"].map((component) => {
     const details = item.componentCuttingData?.[component];
     const quantity = Number(item.componentQuantities?.[component] || 0);
@@ -1387,7 +1396,7 @@ function separateSetCuttingDetailsMarkup(item) {
       ["تفاصيل الخامة", `<strong>${escapeHtml(details.fabric_details || "—")}</strong>`],
       ["مسؤول القص", `<strong>${escapeHtml(details.cutter_name || "—")}</strong>`]
     ];
-    return `<section class="cutting-component-summary"><h4>${componentLabel(component)} · ${new Intl.NumberFormat("ar-EG-u-nu-latn").format(quantity)} قطعة</h4>
+    return `<section class="cutting-component-summary"><h4>${setComponentLabel(component)} · ${new Intl.NumberFormat("ar-EG-u-nu-latn").format(quantity)} قطعة</h4>
       <div class="production-compact-facts">${facts.map(([label, value]) => `<div><span>${label}</span>${value}</div>`).join("")}</div>
       ${cuttingFabricBreakdownMarkup(details.fabric_lines, details.fabric)}
       ${details.technical_notes ? `<p class="cutting-details-notes"><strong>تعليمات القص:</strong> ${escapeHtml(details.technical_notes)}</p>` : ""}
@@ -1435,6 +1444,8 @@ function sewingDetailsProjection(item) {
     cuttingMode: item.cuttingMode || "shared",
     componentQuantities: item.componentQuantities || { tshirt: 0, pants: 0 },
     componentCuttingData: item.componentCuttingData || {},
+    sewingComponentQuantities: item.sewingComponentQuantities || { tshirt: 0, pants: 0 },
+    sewingComponentInProgress: item.sewingComponentInProgress || "",
     colors: item.colors || "",
     colorNames: item.colorNames || {},
     colorPlyData: item.colorPlyData || null,
@@ -5036,7 +5047,6 @@ function adminView(data, accounts) {
 function cuttingView(data) {
   const priorityOrder = { عاجل: 0, مرتفع: 1, عادي: 2 };
   const readyStatus = "جاهز للقص";
-  const componentLabel = (component) => component === "tshirt" ? "التيشيرت" : "البنطلون";
   const componentSummary = separateSetCuttingDetailsMarkup;
   const activeCutting = data.cutting
     .filter((item) => ["قيد الانتظار", "قيد الفرش", "تم الفرش", readyStatus].includes(canonicalFactoryOrderStatus(item.orderStatus)))
@@ -5098,18 +5108,18 @@ function cuttingView(data) {
         && item.cuttingMode === "separate"
         && !item.archivedAt
         && !item.workflowArchivedAt
-        && canonicalFactoryOrderStatus(item.orderStatus) === "تم القص"
-        && (tshirtQuantity > 0) !== (pantsQuantity > 0)
-        && !["متاح للخياطة", "قيد الخياطة", "قيد التنفيذ", "مكتمل"].includes(item.sewingStageStatus);
+        && !LOCKED_FACTORY_ORDER_STATUSES.includes(canonicalFactoryOrderStatus(item.orderStatus))
+        && (tshirtQuantity > 0) !== (pantsQuantity > 0);
     });
   const componentContinuationMarkup = componentContinuations.length
     ? `<div class="cutting-order-grid">${componentContinuations.map((item) => {
       const missingComponent = Number(item.componentQuantities?.tshirt || 0) > 0 ? "pants" : "tshirt";
-      const missingLabel = componentLabel(missingComponent);
+      const missingLabel = setComponentLabel(missingComponent);
+      const cutComponentLabel = setComponentLabel(missingComponent === "pants" ? "tshirt" : "pants");
       const partFormId = `set-cutting-${item.order}`;
       return `<article class="order-card cutting-order-card production-compact-card">
-        <header class="production-compact-heading">${modelImageMarkup(item.modelImageUrls || item.modelImageUrl)}<h3>${escapeHtml(item.model)} · ${missingLabel} مطلوب</h3>${statusTag("استكمال قص الترنج")}</header>
-        <strong class="production-compact-total">إجمالي الترنج بعد الاستكمال: ${new Intl.NumberFormat("ar-EG-u-nu-latn").format(item.total || 0)} طقم</strong>
+        <header class="production-compact-heading">${modelImageMarkup(item.modelImageUrls || item.modelImageUrl)}<h3>${escapeHtml(item.model)} · المقصوص: ${cutComponentLabel} · المكمل: ${missingLabel}</h3>${statusTag("استكمال قص الترنج")}</header>
+        <strong class="production-compact-total">الجزء المقصوص متاح للخياطة، ويمكن استكمال ${missingLabel} لاحقاً دون إنشاء طقم جديد.</strong>
         ${componentSummary(item)}
         <div class="form-actions"><button class="button button-primary" type="button" data-open-set-cutting="${escapeHtml(item.order)}">استكمال قص ${missingLabel}</button></div>
       </article>
@@ -5153,7 +5163,8 @@ function cuttingView(data) {
   const pendingSetContinuationMarkup = pendingSetContinuations.length
     ? `<div class="cutting-order-grid">${pendingSetContinuations.map(({ story, sourceOrder, componentData, quantities }) => {
       const missingComponent = quantities.tshirt > 0 ? "pants" : "tshirt";
-      const missingLabel = componentLabel(missingComponent);
+      const missingLabel = setComponentLabel(missingComponent);
+      const cutComponentLabel = setComponentLabel(missingComponent === "pants" ? "tshirt" : "pants");
       const pendingOrder = {
         componentQuantities: quantities,
         componentCuttingData: componentData
@@ -5162,7 +5173,7 @@ function cuttingView(data) {
       const partFormId = `pending-set-cutting-${storyId}`;
       const modelName = story.model_name || sourceOrder.name || "موديل بدون اسم";
       return `<article class="order-card cutting-order-card production-compact-card">
-        <header class="production-compact-heading">${modelImageMarkup(story.model_image_url || sourceOrder.modelImageUrls || sourceOrder.modelImageUrl)}<h3>${escapeHtml(modelName)} · ${missingLabel} مطلوب</h3>${statusTag("بانتظار اعتماد الإدارة")}</header>
+        <header class="production-compact-heading">${modelImageMarkup(story.model_image_url || sourceOrder.modelImageUrls || sourceOrder.modelImageUrl)}<h3>${escapeHtml(modelName)} · المقصوص: ${cutComponentLabel} · المكمل: ${missingLabel}</h3>${statusTag("بانتظار اعتماد الإدارة")}</header>
         <strong class="production-compact-total">القصة نفسها · استكمال قبل الاعتماد</strong>
         ${componentSummary(pendingOrder)}
         <div class="form-actions"><button class="button button-primary" type="button" data-open-pending-set-cutting="${escapeHtml(storyId)}">استكمال قص ${missingLabel}</button></div>
@@ -5194,7 +5205,11 @@ function cuttingView(data) {
 
 function cuttingDashboardView(data) {
   const active = data.cutting.filter((item) => !item.workflowArchivedAt
-    && ["قيد الانتظار", "قيد الفرش", "تم الفرش", "جاهز للقص"].includes(canonicalFactoryOrderStatus(item.orderStatus)));
+    && (
+      ["قيد الانتظار", "قيد الفرش", "تم الفرش", "جاهز للقص"].includes(canonicalFactoryOrderStatus(item.orderStatus))
+      || (item.modelType === "set" && item.cuttingMode === "separate"
+        && (Number(item.componentQuantities?.tshirt || 0) > 0) !== (Number(item.componentQuantities?.pants || 0) > 0))
+    ));
   const activeTotal = active.reduce((sum, item) => sum + Number(item.total), 0);
   const waitingForSewing = factoryOrderPipelineGroups(data.models.filter((order) => !order.archivedAt && !order.workflowArchivedAt))
     .find((group) => group.key === "waiting_sewing");
@@ -5281,12 +5296,10 @@ function modelRegistryView(data, allowRepeat = false, detailsKind = "cutting", c
     <header class="production-compact-heading">${canRequestCut
       ? catalogModelImageControl(catalogModel || orders[0])
       : modelImageMarkup(model.modelImageUrls || model.modelImageUrl)}<h3>${escapeHtml(model.name || "موديل بدون اسم")}</h3></header>
-    ${sewingView
-      ? `<p class="model-registry-code">كود الموديل بالنظام: ${escapeHtml(code)}</p>`
-      : `<strong class="production-compact-total">${orders.length ? `${new Intl.NumberFormat("ar-EG-u-nu-latn").format(orders.reduce((sum, order) => sum + Number(order.quantity || 0), 0))} قطعة` : "بانتظار طلب القصة الأولى"}</strong>
+    <strong class="production-compact-total">${orders.length ? `${new Intl.NumberFormat("ar-EG-u-nu-latn").format(orders.reduce((sum, order) => sum + Number(order.quantity || 0), 0))} قطعة` : "بانتظار طلب القصة الأولى"}</strong>
     <p class="model-registry-code">كود الموديل بالنظام: ${escapeHtml(code)}${model.clientModelCode ? ` · كود العميل: ${escapeHtml(model.clientModelCode)}` : ""}</p>
-    <div class="production-compact-facts"><div><span>الألوان</span>${colorSummaryMarkup(model.colors, model.colorNames, model.colorPlyData)}</div><div><span>المقاسات</span>${sizeBadgesMarkup(model.sizes)}</div></div>`}
-    ${sewingView ? "" : `<div class="form-actions">${productionDetailsButton(detailsKind, detailsKind === "sewing" ? sewingDetailsProjection(model) : model)}
+    <div class="production-compact-facts"><div><span>الألوان</span>${colorSummaryMarkup(model.colors, model.colorNames, model.colorPlyData)}</div><div><span>المقاسات</span>${sizeBadgesMarkup(model.sizes)}</div></div>
+    <div class="form-actions">${productionDetailsButton(detailsKind, detailsKind === "sewing" ? sewingDetailsProjection(model) : model)}
       ${allowRepeat
         && orders.length
         ? `<button class="button button-primary" type="button" data-repeat-cut="${escapeHtml(orders[0].id)}" data-model-code="${escapeHtml(code)}">تكرار القصة / قص جديد</button>`
@@ -5295,8 +5308,8 @@ function modelRegistryView(data, allowRepeat = false, detailsKind = "cutting", c
         ? `<button class="button button-secondary" type="button" data-request-cut="${escapeHtml(catalogModel?.id || orders[0]?.id || "")}" data-request-cut-kind="${catalogModel ? "catalog" : "order"}" ${catalogModel || orders.length ? "" : "disabled"}>طلب قصة جديدة</button>`
         : ""}
       ${canRequestCut && catalogModel ? `<button class="row-action order-delete-action" type="button" data-delete-factory-model="${escapeHtml(catalogModel.id)}">حذف / أرشفة الموديل</button>` : ""}
-      <a class="row-action" href="#cutting-history">سجل القصات</a>
-    </div>`}
+      ${sewingView ? "" : '<a class="row-action" href="#cutting-history">سجل القصات</a>'}
+    </div>
   </article>`).join("");
   const emptyMessage = canRequestCut || sewingView
     ? "لا توجد موديلات مسجلة حتى الآن."
@@ -5419,19 +5432,21 @@ function cuttingHistoryView(data, allowRepeat = false, sewingView = false, canMa
             : `<button type="button" class="row-action" data-archive-factory-order="${escapeHtml(order.id)}">إيقاف / أرشفة</button>`
         : "";
       return `<tr>
-      <td><span class="register-model-cell">${modelImageMarkup(cut.modelImageUrl || cut.modelImageUrls, `صورة الموديل ${cut.model}` , "register-thumbnail") || '<span class="register-thumbnail-placeholder" aria-hidden="true">▣</span>'}<span>${escapeHtml(cut.model)}</span></span></td><td>${escapeHtml(cut.factoryModelCode || "—")}</td>
-      ${sewingView ? "" : `<td>${escapeHtml(cut.clientModelCode || "—")}</td><td>${escapeHtml(cut.client || "—")}</td><td>${escapeHtml(cut.fabric || "—")} · ${new Intl.NumberFormat("ar-EG-u-nu-latn", { maximumFractionDigits: 3 }).format(cut.fabricQuantity || 0)} ${escapeHtml(cut.fabricUnit || "")}</td><td>${cut.layerCount || 0}</td>`}
-      ${sewingView ? "" : `<td>${new Intl.NumberFormat("ar-EG-u-nu-latn").format(cut.cut || cut.total || 0)}</td>
-      <td>${escapeHtml(cut.status || cut.orderStatus || "—")}</td>`}
-      ${sewingView ? "" : `<td><div class="form-actions">${productionDetailsButton("cutting", cut)}${managementAction}${allowRepeat
-        ? `<button type="button" class="row-action" data-repeat-cut="${escapeHtml(cut.order)}" data-model-code="${escapeHtml(cut.factoryModelCode || "")}">تكرار القصة</button>`
-        : ""}</div></td>`}
-    </tr>`;
+        <td><span class="register-model-cell">${modelImageMarkup(cut.modelImageUrl || cut.modelImageUrls, `صورة الموديل ${cut.model}`, "register-thumbnail") || '<span class="register-thumbnail-placeholder" aria-hidden="true">▣</span>'}<span>${escapeHtml(cut.model)}</span></span></td>
+        <td>${escapeHtml(cut.factoryModelCode || "—")}</td>
+        <td>${escapeHtml(cut.clientModelCode || "—")}</td>
+        <td>${escapeHtml(cut.client || "—")}</td>
+        <td>${escapeHtml(cut.fabric || "—")} · ${new Intl.NumberFormat("ar-EG-u-nu-latn", { maximumFractionDigits: 3 }).format(cut.fabricQuantity || 0)} ${escapeHtml(cut.fabricUnit || "")}</td>
+        <td>${cut.layerCount || 0}</td>
+        <td>${new Intl.NumberFormat("ar-EG-u-nu-latn").format(cut.cut || cut.total || 0)}</td>
+        <td>${escapeHtml(cut.status || cut.orderStatus || "—")}</td>
+        <td><div class="form-actions">${productionDetailsButton(sewingView ? "sewing" : "cutting", sewingView ? sewingDetailsProjection(cut) : cut)}${managementAction}${allowRepeat
+          ? `<button type="button" class="row-action" data-repeat-cut="${escapeHtml(cut.order)}" data-model-code="${escapeHtml(cut.factoryModelCode || "")}">تكرار القصة</button>`
+          : ""}</div></td>
+      </tr>`;
     });
   return panel("سجل القصات المنفذة", rows.length
-    ? table(sewingView
-      ? ["الموديل","كود النظام"]
-      : ["الموديل","كود النظام","كود العميل","العميل","الخامة والكمية","الراقات","القطع","الحالة","الإجراء"], rows)
+    ? table(["الموديل","كود النظام","كود العميل","العميل","الخامة والكمية","الراقات","القطع","الحالة","الإجراء"], rows)
     : '<div class="empty-state">لا توجد قصات مسجلة بعد.</div>');
 }
 
@@ -5524,9 +5539,8 @@ function cuttingSubmissionFormMarkup(data) {
       && item.cuttingMode === "separate"
       && !item.archivedAt
       && !item.workflowArchivedAt
-      && canonicalFactoryOrderStatus(item.orderStatus) === "تم القص"
-      && ((Number(item.componentQuantities?.tshirt || 0) > 0) !== (Number(item.componentQuantities?.pants || 0) > 0))
-      && !["متاح للخياطة", "قيد الخياطة", "قيد التنفيذ", "مكتمل"].includes(item.sewingStageStatus))
+      && !LOCKED_FACTORY_ORDER_STATUSES.includes(canonicalFactoryOrderStatus(item.orderStatus))
+      && ((Number(item.componentQuantities?.tshirt || 0) > 0) !== (Number(item.componentQuantities?.pants || 0) > 0)))
     .map((item) => {
       const missing = Number(item.componentQuantities?.tshirt || 0) > 0 ? "البنطلون" : "التيشيرت";
       return `<option value="order:${escapeHtml(item.order)}">${escapeHtml(item.model || "موديل ترنج")} · الجزء الناقص: ${missing}</option>`;
@@ -5670,8 +5684,12 @@ function sewingOrderRows(orders, actionLabel = "", action = "", compact = false)
   return orders.length
     ? `<div class="sewing-order-grid">${orders.map((item) => {
       const canEdit = !compact && item.stageStatus !== "مكتمل";
+      const currentComponent = item.modelType === "set" && item.cuttingMode === "separate"
+        && item.sewingComponentInProgress
+        ? ` · ${setComponentLabel(item.sewingComponentInProgress)}`
+        : "";
       return `<article class="sewing-order-card production-compact-card">
-      <header class="production-compact-heading">${modelImageMarkup(item.modelImageUrls || item.modelImageUrl)}<div class="sewing-model-monitor-info"><h3>${escapeHtml(item.model)}</h3><p>كود الموديل: <strong>${escapeHtml(item.factoryModelCode || "—")}</strong></p></div>${statusTag(item.stageStatus === "مكتمل" && item.orderStatus ? item.orderStatus : item.status)}</header>
+      <header class="production-compact-heading">${modelImageMarkup(item.modelImageUrls || item.modelImageUrl)}<div class="sewing-model-monitor-info"><h3>${escapeHtml(item.model)}${escapeHtml(currentComponent)}</h3><p>كود الموديل: <strong>${escapeHtml(item.factoryModelCode || "—")}</strong></p></div>${statusTag(item.stageStatus === "مكتمل" && item.orderStatus ? item.orderStatus : item.status)}</header>
       ${compact ? "" : `<strong class="production-compact-total">${new Intl.NumberFormat("ar-EG-u-nu-latn").format(item.target)} قطعة</strong>
       ${item.modelType === "set" && item.cuttingMode === "separate"
         ? separateSetCuttingDetailsMarkup(item)
@@ -10377,6 +10395,12 @@ function bindCuttingActions(session) {
     submitForm.elements.customerSelection.addEventListener("change", () => setSelectedCustomer("customerSelection"));
     submitForm.elements.brandSelection.addEventListener("change", () => setSelectedCustomer("brandSelection"));
     const repeatModelSelect = submitForm.elements.repeatModelId;
+    const selectedSourceModel = () => {
+      const [modelType, modelId] = repeatModelSelect.value.split(":", 2);
+      return modelType === "order"
+        ? dashboardData.models.find((entry) => entry.id === modelId)
+        : null;
+    };
     repeatModelSelect.addEventListener("change", () => {
       submitForm.elements.cuttingRequestId.value = "";
       const [modelType, modelId] = repeatModelSelect.value.split(":", 2);
@@ -10410,7 +10434,7 @@ function bindCuttingActions(session) {
         submitForm.elements.brandSelection.value = "";
         submitForm.elements.customerId.value = "";
         submitForm.elements.setComponent.value = "whole";
-          submitForm.elements.separateSetGroup.value = "";
+        submitForm.elements.separateSetGroup.value = "";
         submitForm.elements.fabricType.innerHTML = cuttingFabricTypeOptions(dashboardData.fabrics, "");
         submitForm.querySelector("[data-cutting-fabric-lines]").innerHTML =
           '<p class="muted">اختر مصدر القماش لإضافة الألوان والكميات.</p>';
@@ -10434,11 +10458,11 @@ function bindCuttingActions(session) {
         ? Number(componentQuantities.tshirt || 0) > 0 ? "pants" : "tshirt"
         : "whole";
       submitForm.elements.separateSetGroup.value = separateSet ? "true" : "";
-      if (separateSet) {
-        submitForm.elements.cuttingChoice.value = "separate_continue";
-      } else {
-        submitForm.elements.cuttingChoice.value = "whole_shared";
-      }
+      const hasPartialSet = (Number(componentQuantities.tshirt || 0) > 0)
+        !== (Number(componentQuantities.pants || 0) > 0);
+      submitForm.elements.cuttingChoice.value = separateSet
+        ? hasPartialSet ? "separate_continue" : "tshirt"
+        : "whole_shared";
       if (typeof updateCuttingChoice === "function") updateCuttingChoice();
       const client = dashboardData.clients.find((entry) => entry.id === model.customerId);
       if (client?.brand_name) {
@@ -10458,15 +10482,17 @@ function bindCuttingActions(session) {
     const choice4Field = submitForm.querySelector("[data-cutting-choice4]");
     const updateCuttingChoice = () => {
       const choice = cuttingChoiceSelect.value;
+      const sourceModel = selectedSourceModel();
+      const separateSet = sourceModel?.modelType === "set" && sourceModel.cuttingMode === "separate";
       choice4Field.hidden = choice !== "separate_continue";
       submitForm.querySelector('[type="submit"]').hidden = choice === "separate_continue";
-      if (choice === "tshirt" || choice === "pants") {
+      if (separateSet && (choice === "tshirt" || choice === "pants")) {
         submitForm.elements.setComponent.value = choice;
       } else if (choice !== "separate_continue") {
         submitForm.elements.setComponent.value = "whole";
       }
       submitForm.elements.separateSetGroup.value =
-        choice === "separate_continue" ? "true" : "";
+        separateSet && ["tshirt", "pants", "separate_continue"].includes(choice) ? "true" : "";
     };
     cuttingChoiceSelect.addEventListener("change", updateCuttingChoice);
     submitForm.elements.continuationTarget.addEventListener("change", () => {
@@ -10486,8 +10512,14 @@ function bindCuttingActions(session) {
     updateCuttingChoice();
     submitForm.addEventListener("submit", async (event) => {
       event.preventDefault();
+      const sourceModel = selectedSourceModel();
+      const separateSet = sourceModel?.modelType === "set" && sourceModel.cuttingMode === "separate";
       if (submitForm.elements.cuttingChoice.value === "separate_continue") {
         window.factoryUI.toast("اختر الموديل الموجود والجزء الناقص لبدء استكمال القصة من القائمة المخصصة.", "error");
+        return;
+      }
+      if (separateSet && submitForm.elements.cuttingChoice.value === "whole_shared") {
+        window.factoryUI.toast("هذا الترنج مُسجل بقصتين منفصلتين؛ اختر التيشيرت أو البنطلون للفرشة الحالية.", "error");
         return;
       }
       if (submitForm.dataset.saving === "true") return;
@@ -10513,7 +10545,6 @@ function bindCuttingActions(session) {
       try {
         const uploadedImageUrl = await uploadModelImage(orderId, submitForm.elements.modelImage.files[0]);
         imageUploaded = Boolean(uploadedImageUrl);
-        const sourceModel = dashboardData.models.find((model) => model.id === submitForm.elements.sourceOrderId.value);
         const catalogModel = dashboardData.modelCatalog.find((model) => model.id === submitForm.elements.catalogModelId.value);
         const imageUrl = uploadedImageUrl || sourceModel?.modelImageUrl || catalogModel?.model_image_url || "";
         const { data, error } = await supabaseClient.rpc("submit_factory_cutting", {

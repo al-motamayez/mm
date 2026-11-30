@@ -828,6 +828,10 @@ alter table public.orders
   add column if not exists delivered_components jsonb not null default '{"tshirt":0,"pants":0}'::jsonb,
   add column if not exists component_cutting_data jsonb not null default '{}'::jsonb
     check (jsonb_typeof(component_cutting_data) = 'object'),
+  add column if not exists sewing_component_quantities jsonb not null default '{"tshirt":0,"pants":0}'::jsonb
+    check (jsonb_typeof(sewing_component_quantities) = 'object'),
+  add column if not exists sewing_component_in_progress text
+    check (sewing_component_in_progress is null or sewing_component_in_progress in ('tshirt', 'pants')),
   add column if not exists partial_delivery_enabled boolean not null default false,
   add column if not exists workflow_archived_at timestamptz,
   add column if not exists sender_name text,
@@ -7084,6 +7088,7 @@ as $$
 declare
   current_order public.orders%rowtype;
   cutting_stage public.production_stages%rowtype;
+  sewing_stage public.production_stages%rowtype;
   selected_fabric public.factory_fabrics%rowtype;
   calculated_sizes jsonb;
   normalized_colors text;
@@ -7139,8 +7144,11 @@ begin
   if current_order.model_type <> 'set' or current_order.cutting_mode <> 'separate' then
     raise exception 'Only separately cut set models can continue with another component.';
   end if;
-  if current_order.status not in ('تم القص', 'قيد الانتظار', 'قيد الفرش', 'تم الفرش', 'جاهز للقص') then
-    raise exception 'The set has already moved beyond cutting and cannot be changed.';
+  if current_order.status not in (
+    'تم القص', 'قيد الانتظار', 'قيد الفرش', 'تم الفرش', 'جاهز للقص',
+    'في انتظار الخياطة', 'جاري الخياطة', 'في انتظار استكمال القص'
+  ) then
+    raise exception 'The set is closed or has moved beyond the cutting and sewing stages.';
   end if;
 
   component_data := coalesce(current_order.component_cutting_data, '{}'::jsonb);
@@ -7303,8 +7311,8 @@ begin
   where id = requested_order_id;
 
   update public.production_stages
-  set target_quantity = matched_quantity,
-      completed_quantity = matched_quantity,
+  set target_quantity = greatest(tshirt_quantity, pants_quantity),
+      completed_quantity = greatest(tshirt_quantity, pants_quantity),
       fabric = concat_ws(E'\n',
         'تيشيرت: ' || coalesce(component_data -> 'tshirt' ->> 'fabric', '—'),
         'بنطلون: ' || coalesce(component_data -> 'pants' ->> 'fabric', '—')),
@@ -7320,12 +7328,34 @@ begin
   where order_id = requested_order_id
     and stage_name = 'cutting';
 
-  update public.production_stages
-  set target_quantity = matched_quantity,
-      completed_quantity = least(completed_quantity, matched_quantity),
-      updated_at = now()
+  select *
+    into sewing_stage
+  from public.production_stages
   where order_id = requested_order_id
-    and stage_name <> 'cutting';
+    and stage_name = 'sewing'
+  for update;
+  if found
+     and sewing_stage.status = 'مكتمل'
+     and current_order.status = 'في انتظار استكمال القص'
+     and (
+       tshirt_quantity > coalesce((current_order.sewing_component_quantities ->> 'tshirt')::integer, 0)
+       or pants_quantity > coalesce((current_order.sewing_component_quantities ->> 'pants')::integer, 0)
+     ) then
+    update public.orders
+    set status = 'تم القص',
+        sewing_component_in_progress = null
+    where id = requested_order_id;
+    update public.production_stages
+    set status = 'معلق',
+        target_quantity = case
+          when tshirt_quantity > coalesce((current_order.sewing_component_quantities ->> 'tshirt')::integer, 0)
+            then tshirt_quantity - coalesce((current_order.sewing_component_quantities ->> 'tshirt')::integer, 0)
+          else pants_quantity - coalesce((current_order.sewing_component_quantities ->> 'pants')::integer, 0)
+        end,
+        completed_quantity = 0,
+        updated_at = now()
+    where id = sewing_stage.id;
+  end if;
 
   update public.factory_cutting_stories
   set total_pieces = matched_quantity,
@@ -7608,7 +7638,10 @@ begin
   update public.factory_cutting_stories
   set component_cutting_data = component_data,
       set_component = 'whole',
-      total_pieces = matched_quantity,
+      total_pieces = case
+        when matched_quantity > 0 then matched_quantity
+        else greatest(tshirt_quantity, pants_quantity)
+      end,
       ply_count = ply_count + total_plys,
       fabric = concat_ws(E'\n',
         nullif(trim(fabric), ''),
@@ -7651,6 +7684,7 @@ declare
   resolved_parent_order_id uuid;
   resolved_model_serial bigint;
   new_order_id uuid := gen_random_uuid();
+  resolved_order_quantity integer;
   resolved_fabric_name text;
   order_status text;
   resolved_model_type text := 'single_tshirt';
@@ -7731,6 +7765,7 @@ begin
         if least(story_tshirt_quantity, story_pants_quantity) <> story.total_pieces then
           raise exception 'The pending set story total does not match its component quantities.';
         end if;
+        resolved_order_quantity := least(story_tshirt_quantity, story_pants_quantity);
         resolved_component_quantities := jsonb_build_object(
           'tshirt', story_tshirt_quantity,
           'pants', story_pants_quantity
@@ -7745,16 +7780,17 @@ begin
           'pants', case when story.set_component = 'pants'
             then greatest(story_pants_quantity, story.total_pieces) else 0 end
         );
-        if requested_action = 'send_to_sewing' then
-          raise exception 'Complete both separate set components before sending this model to sewing.';
-        end if;
+        resolved_order_quantity := greatest(story_tshirt_quantity, story_pants_quantity, story.total_pieces);
       end if;
     else
+      resolved_order_quantity := story.total_pieces;
       resolved_component_quantities := jsonb_build_object(
         'tshirt', story.total_pieces,
         'pants', story.total_pieces
       );
     end if;
+  else
+    resolved_order_quantity := story.total_pieces;
   end if;
   select exists (
     select 1
@@ -7800,7 +7836,7 @@ begin
     resolved_model_serial, resolved_parent_order_id, story.catalog_model_id,
     coalesce(trim(story.model_number), ''),
     story.submitted_by_name, colors, color_names, story.size_data::text,
-    story.total_pieces, story.total_pieces, order_status,
+    resolved_order_quantity, resolved_order_quantity, order_status,
     nullif(trim(story.model_image_url), ''),
     array['cutting', 'sewing', 'finishing']::text[],
     resolved_model_type, resolved_cutting_mode,
@@ -7919,8 +7955,8 @@ begin
   end if;
 
   update public.production_stages
-  set target_quantity = story.total_pieces,
-      completed_quantity = story.total_pieces,
+  set target_quantity = resolved_order_quantity,
+      completed_quantity = resolved_order_quantity,
       fabric = resolved_fabric_name,
       fabric_details = case when has_reservations
           or jsonb_array_length(coalesce(story.fabric_lines, '[]'::jsonb)) > 0
@@ -7958,6 +7994,22 @@ begin
   end if;
 
   if requested_action = 'send_to_sewing' then
+    if resolved_model_type = 'set' and resolved_cutting_mode = 'separate' then
+      update public.orders
+      set sewing_component_in_progress = case
+        when coalesce((resolved_component_quantities ->> 'tshirt')::integer, 0) > 0 then 'tshirt'
+        else 'pants'
+      end
+      where id = new_order_id;
+      update public.production_stages
+      set target_quantity = case
+            when coalesce((resolved_component_quantities ->> 'tshirt')::integer, 0) > 0
+              then (resolved_component_quantities ->> 'tshirt')::integer
+            else (resolved_component_quantities ->> 'pants')::integer
+          end,
+          updated_at = now()
+      where order_id = new_order_id and stage_name = 'sewing';
+    end if;
     update public.production_stages
     set status = 'متاح للخياطة',
         updated_at = now()
@@ -9772,7 +9824,7 @@ create policy "Admins read factory order expenses"
   on public.factory_order_expenses for select to authenticated
   using (public.is_active_factory_admin());
 grant select on public.factory_order_expenses to authenticated;
-grant select (id, client_id, customer_id, model_name, model_number, factory_model_code, client_model_code, model_type, cutting_mode, component_quantities, component_cutting_data, production_type, work_stages, colors, color_names, color_size_distribution, sizes, original_total_pieces, total_pieces, delivered_pieces, archived_at, workflow_archived_at, status, priority, created_at)
+grant select (id, client_id, customer_id, model_name, model_number, factory_model_code, client_model_code, model_type, cutting_mode, component_quantities, component_cutting_data, sewing_component_quantities, sewing_component_in_progress, production_type, work_stages, colors, color_names, color_size_distribution, sizes, original_total_pieces, total_pieces, delivered_pieces, archived_at, workflow_archived_at, status, priority, created_at)
   on public.orders to authenticated;
 grant select (sender_name) on public.orders to authenticated;
 grant select (model_image_url, model_image_url_2) on public.orders to authenticated;
@@ -9994,6 +10046,13 @@ declare
   current_cutting_stage public.production_stages%rowtype;
   current_sewing_stage public.production_stages%rowtype;
   next_stage_name text;
+  sewing_component text;
+  sewing_component_quantity integer;
+  updated_sewing_component_quantities jsonb;
+  tshirt_quantity integer;
+  pants_quantity integer;
+  tshirt_sewn integer;
+  pants_sewn integer;
 begin
   if requested_order_id is null
      or requested_action is null
@@ -10059,14 +10118,6 @@ begin
   end if;
 
   if requested_action = 'make_available' then
-    if current_order.model_type = 'set'
-       and current_order.cutting_mode = 'separate'
-       and (
-         coalesce((current_order.component_quantities ->> 'tshirt')::integer, 0) <= 0
-         or coalesce((current_order.component_quantities ->> 'pants')::integer, 0) <= 0
-       ) then
-      raise exception 'Complete both T-shirt and pants cutting before making this set available for sewing.';
-    end if;
     select *
       into current_cutting_stage
     from public.production_stages
@@ -10086,13 +10137,37 @@ begin
     ) then
       raise exception 'Finish cutting before making this order available for sewing.';
     end if;
-    if current_sewing_stage.status in ('متاح للخياطة', 'قيد الخياطة', 'مكتمل')
+    if current_sewing_stage.status in ('متاح للخياطة', 'قيد الخياطة')
        or current_order.status in ('تمت الخياطة', 'جاهز للتسليم', 'تم التسليم') then
       raise exception 'This order has already entered or completed sewing.';
     end if;
 
+    if current_order.model_type = 'set' and current_order.cutting_mode = 'separate' then
+      tshirt_quantity := greatest(coalesce((current_order.component_quantities ->> 'tshirt')::integer, 0), 0);
+      pants_quantity := greatest(coalesce((current_order.component_quantities ->> 'pants')::integer, 0), 0);
+      updated_sewing_component_quantities := coalesce(current_order.sewing_component_quantities, '{"tshirt":0,"pants":0}'::jsonb);
+      tshirt_sewn := greatest(coalesce((updated_sewing_component_quantities ->> 'tshirt')::integer, 0), 0);
+      pants_sewn := greatest(coalesce((updated_sewing_component_quantities ->> 'pants')::integer, 0), 0);
+      if tshirt_quantity > tshirt_sewn then
+        sewing_component := 'tshirt';
+        sewing_component_quantity := tshirt_quantity - tshirt_sewn;
+      elsif pants_quantity > pants_sewn then
+        sewing_component := 'pants';
+        sewing_component_quantity := pants_quantity - pants_sewn;
+      else
+        raise exception 'No cut set component remains to be sewn.';
+      end if;
+      update public.orders
+      set sewing_component_in_progress = sewing_component
+      where id = requested_order_id;
+    else
+      sewing_component_quantity := current_sewing_stage.target_quantity;
+    end if;
+
     update public.production_stages
     set status = 'متاح للخياطة',
+        target_quantity = sewing_component_quantity,
+        completed_quantity = 0,
         updated_at = now()
     where id = current_sewing_stage.id;
     update public.orders
@@ -10119,6 +10194,42 @@ begin
     raise exception 'Only a sewing order in progress can be completed.';
   end if;
 
+  if current_order.model_type = 'set' and current_order.cutting_mode = 'separate' then
+    sewing_component := current_order.sewing_component_in_progress;
+    if sewing_component is null then
+      tshirt_quantity := greatest(coalesce((current_order.component_quantities ->> 'tshirt')::integer, 0), 0);
+      pants_quantity := greatest(coalesce((current_order.component_quantities ->> 'pants')::integer, 0), 0);
+      if (tshirt_quantity > 0) <> (pants_quantity > 0) then
+        sewing_component := case when tshirt_quantity > 0 then 'tshirt' else 'pants' end;
+      else
+        raise exception 'The sewing component for this separate-cut set is missing.';
+      end if;
+    end if;
+    if sewing_component not in ('tshirt', 'pants') then
+      raise exception 'The sewing component for this separate-cut set is invalid.';
+    end if;
+    updated_sewing_component_quantities := coalesce(current_order.sewing_component_quantities, '{"tshirt":0,"pants":0}'::jsonb);
+    if sewing_component = 'tshirt' then
+      updated_sewing_component_quantities := jsonb_set(
+        updated_sewing_component_quantities,
+        '{tshirt}',
+        to_jsonb(greatest(coalesce((updated_sewing_component_quantities ->> 'tshirt')::integer, 0), 0)
+          + current_sewing_stage.target_quantity)
+      );
+    else
+      updated_sewing_component_quantities := jsonb_set(
+        updated_sewing_component_quantities,
+        '{pants}',
+        to_jsonb(greatest(coalesce((updated_sewing_component_quantities ->> 'pants')::integer, 0), 0)
+          + current_sewing_stage.target_quantity)
+      );
+    end if;
+    update public.orders
+    set sewing_component_quantities = updated_sewing_component_quantities,
+        sewing_component_in_progress = null
+    where id = requested_order_id;
+  end if;
+
   select selected_stage.stage_name
     into next_stage_name
   from unnest(current_order.work_stages) with ordinality as selected_stage(stage_name, stage_position)
@@ -10138,6 +10249,65 @@ begin
       completed_quantity = target_quantity,
       updated_at = now()
   where id = current_sewing_stage.id;
+
+  if current_order.model_type = 'set' and current_order.cutting_mode = 'separate' then
+    tshirt_quantity := greatest(coalesce((current_order.component_quantities ->> 'tshirt')::integer, 0), 0);
+    pants_quantity := greatest(coalesce((current_order.component_quantities ->> 'pants')::integer, 0), 0);
+    tshirt_sewn := greatest(coalesce((updated_sewing_component_quantities ->> 'tshirt')::integer, 0), 0);
+    pants_sewn := greatest(coalesce((updated_sewing_component_quantities ->> 'pants')::integer, 0), 0);
+    if (tshirt_quantity > 0) <> (pants_quantity > 0)
+       and tshirt_quantity <= tshirt_sewn
+       and pants_quantity <= pants_sewn then
+      update public.orders
+      set status = 'في انتظار استكمال القص',
+          sewing_component_in_progress = null
+      where id = requested_order_id;
+      return;
+    end if;
+    if tshirt_quantity > tshirt_sewn then
+      sewing_component := 'tshirt';
+      sewing_component_quantity := tshirt_quantity - tshirt_sewn;
+    elsif pants_quantity > pants_sewn then
+      sewing_component := 'pants';
+      sewing_component_quantity := pants_quantity - pants_sewn;
+    else
+      sewing_component := null;
+      sewing_component_quantity := 0;
+    end if;
+    if sewing_component is not null then
+      update public.orders
+      set sewing_component_in_progress = sewing_component,
+          status = case
+            when greatest(tshirt_quantity, pants_quantity) > 0
+              and (tshirt_quantity = 0 or pants_quantity = 0)
+              then 'في انتظار استكمال القص'
+            else 'في انتظار الخياطة'
+          end
+      where id = requested_order_id;
+      if tshirt_quantity > tshirt_sewn or pants_quantity > pants_sewn then
+        update public.production_stages
+        set status = case
+              when sewing_component = 'tshirt' and tshirt_quantity > 0
+                or sewing_component = 'pants' and pants_quantity > 0
+                then 'متاح للخياطة'
+              else 'مكتمل'
+            end,
+            target_quantity = sewing_component_quantity,
+            completed_quantity = case
+              when (sewing_component = 'tshirt' and tshirt_quantity > 0)
+                or (sewing_component = 'pants' and pants_quantity > 0)
+                then 0
+              else target_quantity
+            end,
+            updated_at = now()
+        where id = current_sewing_stage.id;
+        if (sewing_component = 'tshirt' and tshirt_quantity > 0)
+           or (sewing_component = 'pants' and pants_quantity > 0) then
+          return;
+        end if;
+      end if;
+    end if;
+  end if;
 
   if next_stage_name is not null then
     update public.production_stages
