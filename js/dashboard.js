@@ -5542,8 +5542,9 @@ function cuttingSubmissionFormMarkup(data) {
       && !LOCKED_FACTORY_ORDER_STATUSES.includes(canonicalFactoryOrderStatus(item.orderStatus))
       && ((Number(item.componentQuantities?.tshirt || 0) > 0) !== (Number(item.componentQuantities?.pants || 0) > 0)))
     .map((item) => {
-      const missing = Number(item.componentQuantities?.tshirt || 0) > 0 ? "البنطلون" : "التيشيرت";
-      return `<option value="order:${escapeHtml(item.order)}">${escapeHtml(item.model || "موديل ترنج")} · الجزء الناقص: ${missing}</option>`;
+      const missingComponent = Number(item.componentQuantities?.tshirt || 0) > 0 ? "pants" : "tshirt";
+      const missing = setComponentLabel(missingComponent);
+      return `<option value="order:${escapeHtml(item.order)}" data-set-component="${missingComponent}">${escapeHtml(item.model || "موديل ترنج")} · الجزء الناقص: ${missing}</option>`;
     });
   const pendingStoryContinuations = (data.cuttingStories || [])
     .map((story) => {
@@ -5559,9 +5560,10 @@ function cuttingSubmissionFormMarkup(data) {
       && sourceOrder?.modelType === "set"
       && sourceOrder.cuttingMode === "separate"
       && (tshirtQuantity > 0) !== (pantsQuantity > 0))
-    .map(({ story, tshirtQuantity }) =>
-      `<option value="story:${escapeHtml(story.id)}">${escapeHtml(story.model_name || "موديل ترنج")} · بانتظار اعتماد الإدارة · الجزء الناقص: ${tshirtQuantity > 0 ? "البنطلون" : "التيشيرت"}</option>`
-    );
+    .map(({ story, tshirtQuantity }) => {
+      const missingComponent = tshirtQuantity > 0 ? "pants" : "tshirt";
+      return `<option value="story:${escapeHtml(story.id)}" data-set-component="${missingComponent}">${escapeHtml(story.model_name || "موديل ترنج")} · بانتظار اعتماد الإدارة · الجزء الناقص: ${setComponentLabel(missingComponent)}</option>`;
+    });
   const continuationOptions = [...partialOrderContinuations, ...pendingStoryContinuations].join("");
   return `<form class="cutting-submit-form modal-form" id="cutting-submit-form" data-multi-fabric="true">
     <section class="form-section"><h3>بيانات القصة <span>تُحفظ كسجل مستقل قبل إنشاء الموديل</span></h3><div class="form-section-grid">
@@ -5584,6 +5586,11 @@ function cuttingSubmissionFormMarkup(data) {
           <option value="whole_shared">3 - تيشيرت + بنطلون (نفس الفرشة / معاً)</option>
           <option value="separate_continue">4 - تيشيرت + بنطلون (قصة وخامة مختلفة)</option>
         </select></label>
+        <label class="field wide" data-cutting-component-field hidden><span>الجزء الجاري قصه الآن</span><select name="currentSetComponent">
+          <option value="">اختر القطعة الحالية</option>
+          <option value="tshirt">تيشيرت</option>
+          <option value="pants">بنطلون</option>
+        </select><small>عند استكمال موديل مسجل، اختر الجزء الناقص فقط؛ لن يُنشأ موديل جديد ولن يُضاف العدد مرتين.</small></label>
         <label class="field wide" data-cutting-choice4 hidden><span>اختر الموديل الموجود لاستكمال الجزء الناقص</span><select name="continuationTarget"><option value="">اختر موديل ترنج مسجل بجزء ناقص</option>${continuationOptions}</select><small>سيتم دمج الجزء المكمل في القصة أو الموديل الموجود دون إنشاء قصة أو طقم جديد.</small></label>
         <label class="field"><span>مصدر القماش</span><select name="fabricType" data-cutting-fabric-type required>${cuttingFabricTypeOptions(data.fabrics, "")}</select><small>اختر خامة من المخزن أو خامة خارجية غير مسجلة.</small></label>
         <div class="field wide" data-cutting-fabric-lines></div>
@@ -10403,6 +10410,8 @@ function bindCuttingActions(session) {
     };
     repeatModelSelect.addEventListener("change", () => {
       submitForm.elements.cuttingRequestId.value = "";
+      submitForm.elements.continuationTarget.value = "";
+      currentComponentSelect.value = "";
       const [modelType, modelId] = repeatModelSelect.value.split(":", 2);
       const catalogModel = modelType === "catalog"
         ? dashboardData.modelCatalog.find((entry) => entry.id === modelId)
@@ -10480,34 +10489,75 @@ function bindCuttingActions(session) {
     });
     const cuttingChoiceSelect = submitForm.elements.cuttingChoice;
     const choice4Field = submitForm.querySelector("[data-cutting-choice4]");
+    const componentField = submitForm.querySelector("[data-cutting-component-field]");
+    const currentComponentSelect = submitForm.elements.currentSetComponent;
+    const continuationTargetSelect = submitForm.elements.continuationTarget;
+    const syncContinuationComponentOptions = () => {
+      const targetOption = continuationTargetSelect.selectedOptions[0];
+      const expectedComponent = targetOption?.dataset.setComponent || "";
+      [...currentComponentSelect.options].forEach((option) => {
+        option.disabled = Boolean(option.value && expectedComponent && option.value !== expectedComponent);
+      });
+    };
+    const openSelectedSetContinuation = () => {
+      if (cuttingChoiceSelect.value !== "separate_continue") return;
+      const target = continuationTargetSelect.value;
+      const selectedComponent = currentComponentSelect.value;
+      if (!target || !selectedComponent) return;
+      const targetOption = continuationTargetSelect.selectedOptions[0];
+      if (selectedComponent !== targetOption?.dataset.setComponent) {
+        window.factoryUI.toast("القطعة المختارة ليست الجزء الناقص في هذا الموديل.", "error");
+        currentComponentSelect.value = "";
+        return;
+      }
+      const [targetType, targetId] = target.split(":", 2);
+      if (targetType === "order") {
+        const button = document.querySelector(`[data-open-set-cutting="${CSS.escape(targetId)}"]`);
+        if (button) button.click();
+        else window.factoryUI.toast("تعذر فتح استكمال الجزء لهذا الموديل. حدّث الصفحة وحاول مجددًا.", "error");
+      } else if (targetType === "story") {
+        const button = document.querySelector(`[data-open-pending-set-cutting="${CSS.escape(targetId)}"]`);
+        if (button) button.click();
+        else window.factoryUI.toast("تعذر فتح القصة المعلقة لاستكمال الجزء. حدّث الصفحة وحاول مجددًا.", "error");
+      }
+    };
     const updateCuttingChoice = () => {
       const choice = cuttingChoiceSelect.value;
       const sourceModel = selectedSourceModel();
       const separateSet = sourceModel?.modelType === "set" && sourceModel.cuttingMode === "separate";
       choice4Field.hidden = choice !== "separate_continue";
+      componentField.hidden = choice !== "separate_continue"
+        && !(separateSet && ["tshirt", "pants"].includes(choice));
       submitForm.querySelector('[type="submit"]').hidden = choice === "separate_continue";
       if (separateSet && (choice === "tshirt" || choice === "pants")) {
         submitForm.elements.setComponent.value = choice;
-      } else if (choice !== "separate_continue") {
+        currentComponentSelect.value = choice;
+      } else if (choice === "separate_continue") {
+        currentComponentSelect.value = "";
+      } else {
         submitForm.elements.setComponent.value = "whole";
+        currentComponentSelect.value = "";
       }
       submitForm.elements.separateSetGroup.value =
         separateSet && ["tshirt", "pants", "separate_continue"].includes(choice) ? "true" : "";
+      syncContinuationComponentOptions();
     };
     cuttingChoiceSelect.addEventListener("change", updateCuttingChoice);
-    submitForm.elements.continuationTarget.addEventListener("change", () => {
-      const target = submitForm.elements.continuationTarget.value;
-      if (!target) return;
-      const [targetType, targetId] = target.split(":", 2);
-      if (targetType === "order") {
-        const button = document.querySelector(`[data-open-set-cutting="${CSS.escape(targetId)}"]`);
-        if (button) button.click();
-        else window.factoryUI.toast("تم اختيار الموديل؛ أضف الجزء المكمل من بطاقة استكمال قص الترنج.", "error");
-      } else if (targetType === "story") {
-        const button = document.querySelector(`[data-open-pending-set-cutting="${CSS.escape(targetId)}"]`);
-        if (button) button.click();
-        else window.factoryUI.toast("تم اختيار القصة المعلقة؛ أضف الجزء المكمل من بطاقة استكمال القصة المعلقة.", "error");
+    continuationTargetSelect.addEventListener("change", () => {
+      syncContinuationComponentOptions();
+      openSelectedSetContinuation();
+    });
+    currentComponentSelect.addEventListener("change", () => {
+      const selectedComponent = currentComponentSelect.value;
+      if (!selectedComponent) return;
+      const choice = cuttingChoiceSelect.value;
+      const sourceModel = selectedSourceModel();
+      const separateSet = sourceModel?.modelType === "set" && sourceModel.cuttingMode === "separate";
+      if (choice !== "separate_continue") {
+        if (separateSet) submitForm.elements.setComponent.value = selectedComponent;
+        return;
       }
+      openSelectedSetContinuation();
     });
     updateCuttingChoice();
     submitForm.addEventListener("submit", async (event) => {
