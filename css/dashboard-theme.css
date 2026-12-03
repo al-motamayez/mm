@@ -2636,6 +2636,69 @@ body[data-dashboard-role] .brand-due-inputs {
   gap: 10px;
 }
 
+body[data-dashboard-role] .brand-form [data-invoice-supplier-field]:not([hidden]) {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+body[data-dashboard-role] .brand-invoice-lines-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+
+body[data-dashboard-role] .brand-invoice-lines {
+  display: grid;
+  gap: 8px;
+  overflow-x: auto;
+  padding-bottom: 5px;
+}
+
+body[data-dashboard-role] .brand-invoice-line {
+  display: grid;
+  grid-template-columns: 105px minmax(180px, 1.3fr) minmax(150px, 1fr) minmax(105px, .7fr) 100px 115px 110px 115px 125px auto;
+  align-items: center;
+  gap: 7px;
+  min-width: 1180px;
+  padding: 9px;
+  border: 1px solid var(--app-line);
+  border-radius: 10px;
+  background: #f8faf9;
+}
+
+body[data-dashboard-role] .brand-rib-calculator {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  align-items: end;
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid var(--app-line);
+  border-radius: 12px;
+  background: #f8faf9;
+}
+
+body[data-dashboard-role] .brand-rib-calculator > strong,
+body[data-dashboard-role] .brand-rib-calculator > small {
+  grid-column: 1 / -1;
+}
+
+body[data-dashboard-role] .brand-rib-result {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  grid-column: 1 / -1;
+}
+
+body[data-dashboard-role] .brand-rib-result output {
+  color: #17684d;
+  font-size: 18px;
+  font-weight: 800;
+}
+
 body[data-dashboard-role] .brand-profit-summary {
   display: flex;
   align-items: center;
@@ -2756,6 +2819,10 @@ body[data-dashboard-role] .brand-model-chart .brand-chart-content {
   }
 
   body[data-dashboard-role] .brand-due-inputs {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  body[data-dashboard-role] .brand-rib-calculator {
     grid-template-columns: minmax(0, 1fr);
   }
 }
