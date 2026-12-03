@@ -178,6 +178,29 @@ body[data-dashboard-role] .header-brand > .brand-copy strong {
   color: #e2ebf0;
 }
 
+body[data-dashboard-role] .brand-entry-button {
+  display: inline-flex;
+  min-height: 38px;
+  align-items: center;
+  justify-content: center;
+  padding: 0 12px;
+  border: 1px solid #347462;
+  border-radius: 9px;
+  color: #e5fff5;
+  background: linear-gradient(110deg, #1a5145, #1c3e39);
+  font-size: 13px;
+  font-weight: 700;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: background .18s ease, border-color .18s ease, transform .18s ease;
+}
+
+body[data-dashboard-role] .brand-entry-button:hover {
+  border-color: #54a78e;
+  background: linear-gradient(110deg, #216451, #214b42);
+  transform: translateY(-1px);
+}
+
 body[data-dashboard-role] .stats-grid {
   gap: 12px;
 }
@@ -2374,6 +2397,44 @@ body[data-dashboard-role] [data-return-factory-dashboard] {
   align-items: center;
   justify-content: center;
   text-decoration: none;
+}
+
+body[data-dashboard-role] .brand-payment-alerts {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+body[data-dashboard-role] .brand-payment-alert {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 14px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border: 1px solid #66502f;
+  border-radius: 10px;
+  color: #f0d7a9;
+  background: #302719;
+}
+
+body[data-dashboard-role] .brand-payment-alert strong {
+  color: #ffd28b;
+}
+
+body[data-dashboard-role] .brand-payment-alert.overdue {
+  border-color: #784343;
+  color: #f0bbbb;
+  background: #321f22;
+}
+
+body[data-dashboard-role] .brand-payment-alert.overdue strong {
+  color: #ff9f9f;
+}
+
+body[data-dashboard-role] .brand-form input[readonly] {
+  color: #c3d0d8;
+  background: #18232c;
 }
 
 @media (max-width: 850px) {

@@ -2744,16 +2744,80 @@ create table if not exists public.factory_brand_models (
   id uuid primary key default gen_random_uuid(),
   model_name text not null check (length(trim(model_name)) between 1 and 160),
   model_code text not null default '' check (length(model_code) <= 120),
+  model_serial bigint,
   production_quantity integer not null check (production_quantity > 0),
   sewing_wage_per_piece numeric(12, 2) not null default 0 check (sewing_wage_per_piece >= 0),
   selling_price_per_piece numeric(12, 2) not null default 0 check (selling_price_per_piece >= 0),
+  fabric_item_id uuid,
+  fabric_quantity_per_piece numeric(14, 4) not null default 0 check (fabric_quantity_per_piece >= 0),
+  fabric_waste_percent numeric(5, 2) not null default 4 check (fabric_waste_percent between 0 and 100),
+  fabric_planned_quantity numeric(14, 3) not null default 0 check (fabric_planned_quantity >= 0),
+  fabric_unit_cost numeric(14, 4) not null default 0 check (fabric_unit_cost >= 0),
   created_by uuid references auth.users (id) on delete set null,
   created_at timestamptz not null default now()
 );
 alter table public.factory_brand_models
+  add column if not exists model_serial bigint,
+  add column if not exists fabric_item_id uuid,
+  add column if not exists fabric_quantity_per_piece numeric(14, 4) not null default 0,
+  add column if not exists fabric_waste_percent numeric(5, 2) not null default 4,
+  add column if not exists fabric_planned_quantity numeric(14, 3) not null default 0,
+  add column if not exists fabric_unit_cost numeric(14, 4) not null default 0,
   add column if not exists production_status text not null default 'planned',
   add column if not exists current_assignee text not null default '',
   add column if not exists status_notes text not null default '';
+do $$
+declare
+  model_record record;
+  allocated_serial bigint;
+  highest_serial bigint;
+begin
+  for model_record in
+    select id
+    from public.factory_brand_models
+    where model_serial is null or model_code !~ '^M-[0-9]+$'
+    order by created_at, id
+    for update
+  loop
+    perform pg_advisory_xact_lock(hashtextextended('factory_model_serial_seq', 0));
+    allocated_serial := nextval('public.factory_model_serial_seq');
+    update public.factory_brand_models
+    set model_serial = allocated_serial,
+        model_code = concat('M-', allocated_serial)
+    where id = model_record.id;
+  end loop;
+  select greatest(
+    coalesce((select max(model_serial) from public.orders
+              where factory_model_catalog_id is null and parent_order_id is null), 0),
+    coalesce((select max(model_serial) from public.factory_model_catalog), 0),
+    coalesce((select max(model_serial) from public.factory_brand_models), 0),
+    coalesce((select last_value from public.factory_model_serial_seq), 0)
+  )
+  into highest_serial;
+  if highest_serial > 0 then
+    perform setval('public.factory_model_serial_seq', highest_serial, true);
+  end if;
+end;
+$$;
+alter table public.factory_brand_models
+  alter column model_serial set not null;
+create unique index if not exists factory_brand_models_model_serial_idx
+  on public.factory_brand_models (model_serial);
+create unique index if not exists factory_brand_models_model_code_idx
+  on public.factory_brand_models (model_code);
+alter table public.factory_brand_models
+  drop constraint if exists factory_brand_models_fabric_quantity_per_piece_check,
+  add constraint factory_brand_models_fabric_quantity_per_piece_check
+    check (fabric_quantity_per_piece >= 0),
+  drop constraint if exists factory_brand_models_fabric_waste_percent_check,
+  add constraint factory_brand_models_fabric_waste_percent_check
+    check (fabric_waste_percent between 0 and 100),
+  drop constraint if exists factory_brand_models_fabric_planned_quantity_check,
+  add constraint factory_brand_models_fabric_planned_quantity_check
+    check (fabric_planned_quantity >= 0),
+  drop constraint if exists factory_brand_models_fabric_unit_cost_check,
+  add constraint factory_brand_models_fabric_unit_cost_check
+    check (fabric_unit_cost >= 0);
 alter table public.factory_brand_models
   drop constraint if exists factory_brand_models_production_status_check,
   add constraint factory_brand_models_production_status_check
@@ -2764,11 +2828,34 @@ create table if not exists public.factory_brand_inventory_items (
   name text not null check (length(trim(name)) between 1 and 160),
   category text not null check (category in ('fabric', 'accessory', 'printing', 'embroidery', 'other')),
   unit text not null check (length(trim(unit)) between 1 and 40),
+  fabric_type text not null default 'fabric',
+  color text not null default '',
+  package_count numeric(14, 3) not null default 0 check (package_count >= 0),
   quantity_available numeric(14, 3) not null default 0 check (quantity_available >= 0),
   unit_cost numeric(14, 4) not null default 0 check (unit_cost >= 0),
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
+alter table public.factory_brand_inventory_items
+  add column if not exists fabric_type text not null default 'fabric',
+  add column if not exists color text not null default '',
+  add column if not exists package_count numeric(14, 3) not null default 0;
+alter table public.factory_brand_inventory_items
+  drop constraint if exists factory_brand_inventory_items_category_check,
+  add constraint factory_brand_inventory_items_category_check
+    check (category in ('fabric', 'accessory', 'printing', 'embroidery', 'eyelet', 'other'));
+alter table public.factory_brand_inventory_items
+  drop constraint if exists factory_brand_inventory_items_fabric_type_check,
+  add constraint factory_brand_inventory_items_fabric_type_check
+    check (fabric_type in ('fabric', 'rib'));
+alter table public.factory_brand_inventory_items
+  drop constraint if exists factory_brand_inventory_items_package_count_check,
+  add constraint factory_brand_inventory_items_package_count_check
+    check (package_count >= 0);
+alter table public.factory_brand_models
+  drop constraint if exists factory_brand_models_fabric_item_id_fkey,
+  add constraint factory_brand_models_fabric_item_id_fkey
+    foreign key (fabric_item_id) references public.factory_brand_inventory_items (id) on delete set null;
 create index if not exists factory_brand_inventory_name_idx
   on public.factory_brand_inventory_items (category, name);
 
@@ -2780,8 +2867,17 @@ create table if not exists public.factory_brand_model_materials (
   unit text not null,
   quantity_used numeric(14, 3) not null check (quantity_used > 0),
   unit_cost numeric(14, 4) not null check (unit_cost >= 0),
+  inventory_category text not null default 'accessory',
+  installation_cost numeric(14, 2) not null default 0 check (installation_cost >= 0),
   created_at timestamptz not null default now()
 );
+alter table public.factory_brand_model_materials
+  add column if not exists inventory_category text not null default 'accessory',
+  add column if not exists installation_cost numeric(14, 2) not null default 0;
+alter table public.factory_brand_model_materials
+  drop constraint if exists factory_brand_model_materials_inventory_category_check,
+  add constraint factory_brand_model_materials_inventory_category_check
+    check (inventory_category in ('accessory', 'printing', 'embroidery', 'eyelet', 'other', 'rib'));
 create index if not exists factory_brand_model_materials_model_idx
   on public.factory_brand_model_materials (model_id);
 
@@ -2877,22 +2973,69 @@ create table if not exists public.factory_brand_work_payments (
 create index if not exists factory_brand_work_payments_assignment_idx
   on public.factory_brand_work_payments (assignment_id, created_at desc);
 
+create table if not exists public.factory_brand_fabric_suppliers (
+  id uuid primary key default gen_random_uuid(),
+  name text not null check (length(trim(name)) between 1 and 160),
+  created_by uuid references auth.users (id) on delete set null,
+  created_at timestamptz not null default now()
+);
+create unique index if not exists factory_brand_fabric_suppliers_name_idx
+  on public.factory_brand_fabric_suppliers (lower(trim(name)));
+
 create table if not exists public.factory_brand_fabric_purchases (
   id uuid primary key default gen_random_uuid(),
   inventory_item_id uuid not null references public.factory_brand_inventory_items (id) on delete restrict,
+  supplier_id uuid references public.factory_brand_fabric_suppliers (id) on delete restrict,
   supplier_name text not null check (length(trim(supplier_name)) between 1 and 160),
   fabric_name text not null check (length(trim(fabric_name)) between 1 and 160),
+  fabric_type text not null default 'fabric',
+  color text not null default '',
   unit text not null default 'متر' check (length(trim(unit)) between 1 and 40),
   quantity numeric(14, 3) not null check (quantity > 0),
+  package_count numeric(14, 3) not null default 0 check (package_count >= 0),
   unit_price numeric(14, 4) not null check (unit_price >= 0),
   total_amount numeric(14, 2) not null check (total_amount > 0),
+  payment_terms text not null default 'cash',
+  payment_due_date date,
   notes text not null default '',
   inventory_transaction_id uuid references public.factory_brand_inventory_transactions (id) on delete set null,
   created_by uuid references auth.users (id) on delete set null,
   created_at timestamptz not null default now()
 );
+alter table public.factory_brand_fabric_purchases
+  add column if not exists supplier_id uuid references public.factory_brand_fabric_suppliers (id) on delete restrict,
+  add column if not exists fabric_type text not null default 'fabric',
+  add column if not exists color text not null default '',
+  add column if not exists package_count numeric(14, 3) not null default 0,
+  add column if not exists payment_terms text not null default 'cash',
+  add column if not exists payment_due_date date;
+insert into public.factory_brand_fabric_suppliers (name)
+select distinct on (lower(trim(supplier_name))) trim(supplier_name)
+from public.factory_brand_fabric_purchases
+where length(trim(supplier_name)) between 1 and 160
+order by lower(trim(supplier_name)), trim(supplier_name)
+on conflict do nothing;
+update public.factory_brand_fabric_purchases purchase
+set supplier_id = supplier.id
+from public.factory_brand_fabric_suppliers supplier
+where purchase.supplier_id is null
+  and lower(trim(supplier.name)) = lower(trim(purchase.supplier_name));
+alter table public.factory_brand_fabric_purchases
+  alter column supplier_id set not null;
+alter table public.factory_brand_fabric_purchases
+  drop constraint if exists factory_brand_fabric_purchases_fabric_type_check,
+  add constraint factory_brand_fabric_purchases_fabric_type_check
+    check (fabric_type in ('fabric', 'rib')),
+  drop constraint if exists factory_brand_fabric_purchases_package_count_check,
+  add constraint factory_brand_fabric_purchases_package_count_check
+    check (package_count >= 0),
+  drop constraint if exists factory_brand_fabric_purchases_payment_terms_check,
+  add constraint factory_brand_fabric_purchases_payment_terms_check
+    check (payment_terms in ('cash', 'credit'));
 create index if not exists factory_brand_fabric_purchases_supplier_idx
   on public.factory_brand_fabric_purchases (supplier_name, created_at desc);
+create index if not exists factory_brand_fabric_purchases_supplier_id_idx
+  on public.factory_brand_fabric_purchases (supplier_id, created_at desc);
 
 create table if not exists public.factory_brand_fabric_supplier_payments (
   id uuid primary key default gen_random_uuid(),
@@ -2905,6 +3048,14 @@ create table if not exists public.factory_brand_fabric_supplier_payments (
 );
 create index if not exists factory_brand_fabric_supplier_payments_purchase_idx
   on public.factory_brand_fabric_supplier_payments (purchase_id, created_at desc);
+update public.factory_brand_fabric_purchases purchase
+set payment_terms = 'credit'
+where purchase.payment_terms = 'cash'
+  and purchase.total_amount > coalesce((
+    select sum(payment.amount)
+    from public.factory_brand_fabric_supplier_payments payment
+    where payment.purchase_id = purchase.id
+  ), 0);
 
 create or replace function public.admin_record_factory_brand_cash_entry(
   requested_entry_type text,
@@ -2996,7 +3147,7 @@ begin
   if requested_name is null
      or length(trim(requested_name)) not between 1 and 160
      or requested_category is null
-     or requested_category not in ('fabric', 'accessory', 'printing', 'embroidery', 'other')
+     or requested_category not in ('fabric', 'accessory', 'printing', 'embroidery', 'eyelet', 'other')
      or requested_unit is null
      or length(trim(requested_unit)) not between 1 and 40
      or requested_quantity is null
@@ -3091,13 +3242,17 @@ begin
 end;
 $$;
 
+drop function if exists public.admin_record_factory_brand_model(text, text, integer, numeric, numeric, jsonb);
 create or replace function public.admin_record_factory_brand_model(
   requested_model_name text,
-  requested_model_code text,
   requested_production_quantity integer,
   requested_sewing_wage_per_piece numeric,
   requested_selling_price_per_piece numeric,
-  requested_materials jsonb
+  requested_materials jsonb,
+  requested_fabric_item_id uuid,
+  requested_fabric_quantity_per_piece numeric,
+  requested_fabric_waste_percent numeric,
+  requested_fabric_total_quantity numeric
 )
 returns uuid
 language plpgsql
@@ -3106,17 +3261,23 @@ set search_path = public
 as $$
 declare
   model_id uuid;
+  allocated_serial bigint;
+  generated_model_code text;
+  fabric_item_record public.factory_brand_inventory_items%rowtype;
+  planned_fabric_quantity numeric(14, 3) := 0;
+  planned_fabric_unit_cost numeric(14, 4) := 0;
   material_line jsonb;
   item_record public.factory_brand_inventory_items%rowtype;
   item_id uuid;
   used_quantity numeric;
+  installation_cost numeric(14, 2);
+  inventory_category text;
 begin
   if not public.is_active_factory_admin() then
     raise exception 'Only active admins can record brand models.';
   end if;
   if requested_model_name is null
      or length(trim(requested_model_name)) not between 1 and 160
-     or length(coalesce(requested_model_code, '')) > 120
      or requested_production_quantity is null
      or requested_production_quantity < 1
      or requested_sewing_wage_per_piece is null
@@ -3124,17 +3285,56 @@ begin
      or requested_selling_price_per_piece is null
      or requested_selling_price_per_piece < 0
      or requested_materials is null
-     or jsonb_typeof(requested_materials) <> 'array' then
+     or jsonb_typeof(requested_materials) <> 'array'
+     or coalesce(requested_fabric_quantity_per_piece, 0) < 0
+     or coalesce(requested_fabric_waste_percent, 4) not between 0 and 100
+     or coalesce(requested_fabric_total_quantity, 0) < 0 then
     raise exception 'Invalid brand model costing data.';
   end if;
+  if requested_fabric_item_id is null then
+    if coalesce(requested_fabric_quantity_per_piece, 0) > 0
+       or coalesce(requested_fabric_total_quantity, 0) > 0 then
+      raise exception 'Select a fabric stock item before entering fabric consumption.';
+    end if;
+  else
+    select * into fabric_item_record
+    from public.factory_brand_inventory_items
+    where id = requested_fabric_item_id
+    for update;
+    if not found or fabric_item_record.category <> 'fabric' or fabric_item_record.fabric_type <> 'fabric' then
+      raise exception 'Select a base fabric stock item, not rib.';
+    end if;
+    if coalesce(requested_fabric_total_quantity, 0) > 0 then
+      planned_fabric_quantity := round(requested_fabric_total_quantity, 3);
+    else
+      planned_fabric_quantity := round(
+        requested_production_quantity
+        * coalesce(requested_fabric_quantity_per_piece, 0)
+        * (1 + coalesce(requested_fabric_waste_percent, 4) / 100),
+        3
+      );
+    end if;
+    if planned_fabric_quantity <= 0 then
+      raise exception 'Enter fabric quantity per piece or an exact total fabric quantity.';
+    end if;
+    planned_fabric_unit_cost := fabric_item_record.unit_cost;
+  end if;
+
+  perform pg_advisory_xact_lock(hashtextextended('factory_model_serial_seq', 0));
+  allocated_serial := nextval('public.factory_model_serial_seq');
+  generated_model_code := concat('M-', allocated_serial);
   insert into public.factory_brand_models (
-    model_name, model_code, production_quantity, sewing_wage_per_piece,
-    selling_price_per_piece, created_by
+    model_name, model_code, model_serial, production_quantity, sewing_wage_per_piece,
+    selling_price_per_piece, fabric_item_id, fabric_quantity_per_piece,
+    fabric_waste_percent, fabric_planned_quantity, fabric_unit_cost, created_by
   )
   values (
-    trim(requested_model_name), trim(coalesce(requested_model_code, '')),
+    trim(requested_model_name), generated_model_code, allocated_serial,
     requested_production_quantity, requested_sewing_wage_per_piece,
-    requested_selling_price_per_piece, auth.uid()
+    requested_selling_price_per_piece, requested_fabric_item_id,
+    coalesce(requested_fabric_quantity_per_piece, 0),
+    coalesce(requested_fabric_waste_percent, 4), planned_fabric_quantity,
+    planned_fabric_unit_cost, auth.uid()
   )
   returning id into model_id;
 
@@ -3143,11 +3343,13 @@ begin
     if jsonb_typeof(material_line) <> 'object'
        or coalesce(material_line ->> 'inventoryItemId', '') = ''
        or coalesce(material_line ->> 'quantity', '') !~ '^[0-9]+([.][0-9]{1,3})?$'
-       or (material_line ->> 'quantity')::numeric <= 0 then
+       or (material_line ->> 'quantity')::numeric <= 0
+       or coalesce(material_line ->> 'installationCost', '0') !~ '^[0-9]+([.][0-9]{1,2})?$' then
       raise exception 'Each brand model material requires an inventory item and a positive quantity.';
     end if;
     item_id := (material_line ->> 'inventoryItemId')::uuid;
     used_quantity := (material_line ->> 'quantity')::numeric;
+    installation_cost := coalesce((material_line ->> 'installationCost')::numeric, 0);
     select * into item_record
     from public.factory_brand_inventory_items
     where id = item_id
@@ -3155,22 +3357,31 @@ begin
     if not found then
       raise exception 'A selected brand material does not exist.';
     end if;
-    if item_record.category = 'fabric' then
-      raise exception 'Fabric consumption must be recorded with a brand cutting record.';
+    if item_record.category = 'fabric' and item_record.fabric_type <> 'rib' then
+      raise exception 'Base fabric consumption must be recorded with a brand cutting record.';
+    end if;
+    if installation_cost > 0 and item_record.category <> 'eyelet' then
+      raise exception 'Installation costs can only be recorded for eyelets.';
     end if;
     if item_record.quantity_available < used_quantity then
       raise exception 'Insufficient stock for brand material: %.', item_record.name;
     end if;
+    inventory_category := case
+      when item_record.category = 'fabric' then 'rib'
+      else item_record.category
+    end;
 
     update public.factory_brand_inventory_items
     set quantity_available = quantity_available - used_quantity,
         updated_at = now()
     where id = item_id;
     insert into public.factory_brand_model_materials (
-      model_id, inventory_item_id, item_name, unit, quantity_used, unit_cost
+      model_id, inventory_item_id, item_name, unit, quantity_used, unit_cost,
+      inventory_category, installation_cost
     )
     values (
-      model_id, item_id, item_record.name, item_record.unit, used_quantity, item_record.unit_cost
+      model_id, item_id, item_record.name, item_record.unit, used_quantity, item_record.unit_cost,
+      inventory_category, installation_cost
     );
     insert into public.factory_brand_inventory_transactions (
       inventory_item_id, model_id, transaction_type, quantity, unit_cost, description, created_by
@@ -3590,14 +3801,20 @@ begin
 end;
 $$;
 
+drop function if exists public.admin_record_factory_brand_fabric_purchase(uuid, text, text, text, numeric, numeric, numeric, text);
 create or replace function public.admin_record_factory_brand_fabric_purchase(
   requested_inventory_item_id uuid,
   requested_fabric_name text,
+  requested_fabric_type text,
+  requested_color text,
   requested_supplier_name text,
   requested_unit text,
   requested_quantity numeric,
+  requested_package_count numeric,
   requested_unit_price numeric,
   requested_paid_amount numeric,
+  requested_payment_terms text,
+  requested_payment_due_date date,
   requested_notes text
 )
 returns uuid
@@ -3608,10 +3825,12 @@ as $$
 declare
   item_record public.factory_brand_inventory_items%rowtype;
   item_id uuid;
+  supplier_id uuid;
   purchase_id uuid;
   inventory_transaction_id uuid;
   payment_id uuid;
   purchase_total numeric(14, 2);
+  recorded_package_count numeric(14, 3);
   current_balance numeric;
   pending_reservations numeric;
 begin
@@ -3619,11 +3838,15 @@ begin
     raise exception 'Only active admins can record brand fabric purchases.';
   end if;
   if requested_fabric_name is null or length(trim(requested_fabric_name)) not between 1 and 160
+     or requested_fabric_type is null or requested_fabric_type not in ('fabric', 'rib')
+     or requested_color is null or length(trim(requested_color)) > 80
      or requested_supplier_name is null or length(trim(requested_supplier_name)) not between 1 and 160
      or requested_unit is null or length(trim(requested_unit)) not between 1 and 40
      or requested_quantity is null or requested_quantity <= 0
+     or coalesce(requested_package_count, 0) < 0
      or requested_unit_price is null or requested_unit_price <= 0
      or requested_paid_amount is null or requested_paid_amount < 0
+     or requested_payment_terms is null or requested_payment_terms not in ('cash', 'credit')
      or requested_notes is null or length(requested_notes) > 500 then
     raise exception 'Invalid brand fabric purchase.';
   end if;
@@ -3631,6 +3854,16 @@ begin
   if purchase_total <= 0 or requested_paid_amount > purchase_total then
     raise exception 'The paid amount must be between zero and the total purchase price.';
   end if;
+  if requested_payment_terms = 'cash' and requested_paid_amount <> purchase_total then
+    raise exception 'Cash fabric purchases must be fully paid at the time of purchase.';
+  end if;
+  if requested_payment_terms = 'credit' and requested_payment_due_date is null then
+    raise exception 'A next payment date is required for credit fabric purchases.';
+  end if;
+  recorded_package_count := case
+    when trim(requested_unit) = 'طوب' then round(requested_quantity, 3)
+    else round(coalesce(requested_package_count, 0), 3)
+  end;
   perform 1 from public.factory_brand_accounts where id = 1 for update;
   select coalesce(sum(case when direction = 'income' then amount else -amount end), 0)
     into current_balance from public.factory_brand_cash_transactions;
@@ -3640,23 +3873,52 @@ begin
     raise exception 'The payment exceeds available brand liquidity.';
   end if;
 
+  select id into supplier_id
+  from public.factory_brand_fabric_suppliers
+  where lower(trim(name)) = lower(trim(requested_supplier_name))
+  for update;
+  if supplier_id is null then
+    begin
+      insert into public.factory_brand_fabric_suppliers (name, created_by)
+      values (trim(requested_supplier_name), auth.uid())
+      returning id into supplier_id;
+    exception when unique_violation then
+      select id into supplier_id
+      from public.factory_brand_fabric_suppliers
+      where lower(trim(name)) = lower(trim(requested_supplier_name))
+      for update;
+    end;
+  end if;
+
   if requested_inventory_item_id is not null then
     select * into item_record from public.factory_brand_inventory_items
     where id = requested_inventory_item_id for update;
-    if not found or item_record.category <> 'fabric' or item_record.unit <> trim(requested_unit) then
-      raise exception 'Select a brand fabric stock item with the matching unit.';
+    if not found or item_record.category <> 'fabric'
+       or item_record.fabric_type <> requested_fabric_type
+       or lower(trim(item_record.name)) <> lower(trim(requested_fabric_name))
+       or item_record.color <> trim(requested_color)
+       or item_record.unit <> trim(requested_unit) then
+      raise exception 'Select the matching brand fabric type, color, and unit.';
     end if;
     item_id := item_record.id;
   else
     select * into item_record from public.factory_brand_inventory_items
     where lower(name) = lower(trim(requested_fabric_name))
-      and category = 'fabric' and unit = trim(requested_unit)
+      and category = 'fabric'
+      and fabric_type = requested_fabric_type
+      and color = trim(requested_color)
+      and unit = trim(requested_unit)
     order by created_at limit 1 for update;
     if found then
       item_id := item_record.id;
     else
-      insert into public.factory_brand_inventory_items (name, category, unit)
-      values (trim(requested_fabric_name), 'fabric', trim(requested_unit))
+      insert into public.factory_brand_inventory_items (
+        name, category, unit, fabric_type, color
+      )
+      values (
+        trim(requested_fabric_name), 'fabric', trim(requested_unit),
+        requested_fabric_type, trim(requested_color)
+      )
       returning id into item_id;
       select * into item_record from public.factory_brand_inventory_items
       where id = item_id for update;
@@ -3665,6 +3927,7 @@ begin
 
   update public.factory_brand_inventory_items
   set quantity_available = quantity_available + requested_quantity,
+      package_count = package_count + recorded_package_count,
       unit_cost = ((quantity_available * unit_cost) + (requested_quantity * requested_unit_price))
         / (quantity_available + requested_quantity),
       updated_at = now()
@@ -3678,20 +3941,24 @@ begin
   )
   returning id into inventory_transaction_id;
   insert into public.factory_brand_fabric_purchases (
-    inventory_item_id, supplier_name, fabric_name, unit, quantity, unit_price,
-    total_amount, notes, inventory_transaction_id, created_by
+    inventory_item_id, supplier_id, supplier_name, fabric_name, fabric_type, color,
+    unit, quantity, package_count, unit_price, total_amount, payment_terms,
+    payment_due_date, notes, inventory_transaction_id, created_by
   )
   values (
-    item_id, trim(requested_supplier_name), trim(requested_fabric_name), trim(requested_unit),
-    requested_quantity, requested_unit_price, purchase_total, trim(requested_notes),
-    inventory_transaction_id, auth.uid()
+    item_id, supplier_id, trim(requested_supplier_name), trim(requested_fabric_name),
+    requested_fabric_type, trim(requested_color), trim(requested_unit), requested_quantity,
+    recorded_package_count, requested_unit_price, purchase_total, requested_payment_terms,
+    requested_payment_due_date, trim(requested_notes), inventory_transaction_id, auth.uid()
   )
   returning id into purchase_id;
   if requested_paid_amount > 0 then
     insert into public.factory_brand_fabric_supplier_payments (
       purchase_id, amount, payment_method, notes, created_by
     )
-    values (purchase_id, requested_paid_amount, 'نقدي', trim(requested_notes), auth.uid())
+    values (    purchase_id, requested_paid_amount,
+    case when requested_payment_terms = 'cash' then 'نقدي' else 'دفعة مقدمة' end,
+    trim(requested_notes), auth.uid())
     returning id into payment_id;
     insert into public.factory_brand_cash_transactions (
       direction, transaction_type, category, description, amount, inventory_item_id, reference_id, created_by
@@ -6162,6 +6429,7 @@ begin
   delete from public.factory_brand_fabric_supplier_payments where id is not null;
   delete from public.factory_brand_work_assignments where id is not null;
   delete from public.factory_brand_fabric_purchases where id is not null;
+  delete from public.factory_brand_fabric_suppliers where id is not null;
   delete from public.factory_brand_cutting_records where id is not null;
   delete from public.factory_brand_sewing_transfers where id is not null;
   delete from public.factory_brand_cash_transactions where id is not null;
@@ -10982,12 +11250,14 @@ alter table public.factory_brand_work_assignments enable row level security;
 alter table public.factory_brand_work_payments enable row level security;
 alter table public.factory_brand_fabric_purchases enable row level security;
 alter table public.factory_brand_fabric_supplier_payments enable row level security;
+alter table public.factory_brand_fabric_suppliers enable row level security;
 revoke all on public.factory_brand_accounts, public.factory_brand_models,
   public.factory_brand_inventory_items, public.factory_brand_model_materials,
   public.factory_brand_cash_transactions, public.factory_brand_inventory_transactions,
   public.factory_brand_sewing_transfers, public.factory_brand_cutting_records,
   public.factory_brand_work_assignments, public.factory_brand_work_payments,
-  public.factory_brand_fabric_purchases, public.factory_brand_fabric_supplier_payments
+  public.factory_brand_fabric_purchases, public.factory_brand_fabric_supplier_payments,
+  public.factory_brand_fabric_suppliers
   from public, anon, authenticated;
 drop policy if exists "Admins read brand models" on public.factory_brand_models;
 create policy "Admins read brand models" on public.factory_brand_models
@@ -11022,12 +11292,15 @@ create policy "Admins read brand fabric purchases" on public.factory_brand_fabri
 drop policy if exists "Admins read brand fabric supplier payments" on public.factory_brand_fabric_supplier_payments;
 create policy "Admins read brand fabric supplier payments" on public.factory_brand_fabric_supplier_payments
   for select to authenticated using (public.is_active_factory_admin());
+drop policy if exists "Admins read brand fabric suppliers" on public.factory_brand_fabric_suppliers;
+create policy "Admins read brand fabric suppliers" on public.factory_brand_fabric_suppliers
+  for select to authenticated using (public.is_active_factory_admin());
 grant select on public.factory_brand_models, public.factory_brand_inventory_items,
   public.factory_brand_model_materials, public.factory_brand_cash_transactions,
   public.factory_brand_inventory_transactions, public.factory_brand_sewing_transfers,
   public.factory_brand_cutting_records, public.factory_brand_work_assignments,
   public.factory_brand_work_payments, public.factory_brand_fabric_purchases,
-  public.factory_brand_fabric_supplier_payments
+  public.factory_brand_fabric_supplier_payments, public.factory_brand_fabric_suppliers
   to authenticated;
 drop policy if exists "Admins read factory cash transactions" on public.factory_cash_transactions;
 create policy "Admins read factory cash transactions"
@@ -11709,8 +11982,8 @@ revoke all on function public.admin_record_factory_brand_cash_entry(text, text, 
 grant execute on function public.admin_record_factory_brand_cash_entry(text, text, text, numeric, uuid) to authenticated;
 revoke all on function public.admin_receive_factory_brand_inventory(uuid, text, text, text, numeric, numeric, text) from public, anon, authenticated;
 grant execute on function public.admin_receive_factory_brand_inventory(uuid, text, text, text, numeric, numeric, text) to authenticated;
-revoke all on function public.admin_record_factory_brand_model(text, text, integer, numeric, numeric, jsonb) from public, anon, authenticated;
-grant execute on function public.admin_record_factory_brand_model(text, text, integer, numeric, numeric, jsonb) to authenticated;
+revoke all on function public.admin_record_factory_brand_model(text, integer, numeric, numeric, jsonb, uuid, numeric, numeric, numeric) from public, anon, authenticated;
+grant execute on function public.admin_record_factory_brand_model(text, integer, numeric, numeric, jsonb, uuid, numeric, numeric, numeric) to authenticated;
 revoke all on function public.admin_create_factory_brand_sewing_transfer(numeric, text) from public, anon, authenticated;
 grant execute on function public.admin_create_factory_brand_sewing_transfer(numeric, text) to authenticated;
 revoke all on function public.admin_confirm_factory_brand_sewing_transfer(uuid) from public, anon, authenticated;
@@ -11725,8 +11998,8 @@ revoke all on function public.admin_update_factory_brand_work_assignment_status(
 grant execute on function public.admin_update_factory_brand_work_assignment_status(uuid, text) to authenticated;
 revoke all on function public.admin_pay_factory_brand_work_assignment(uuid, numeric, text) from public, anon, authenticated;
 grant execute on function public.admin_pay_factory_brand_work_assignment(uuid, numeric, text) to authenticated;
-revoke all on function public.admin_record_factory_brand_fabric_purchase(uuid, text, text, text, numeric, numeric, numeric, text) from public, anon, authenticated;
-grant execute on function public.admin_record_factory_brand_fabric_purchase(uuid, text, text, text, numeric, numeric, numeric, text) to authenticated;
+revoke all on function public.admin_record_factory_brand_fabric_purchase(uuid, text, text, text, text, text, numeric, numeric, numeric, numeric, text, date, text) from public, anon, authenticated;
+grant execute on function public.admin_record_factory_brand_fabric_purchase(uuid, text, text, text, text, text, numeric, numeric, numeric, numeric, text, date, text) to authenticated;
 revoke all on function public.admin_pay_factory_brand_fabric_supplier(uuid, numeric, text, text) from public, anon, authenticated;
 grant execute on function public.admin_pay_factory_brand_fabric_supplier(uuid, numeric, text, text) to authenticated;
 revoke all on function public.admin_update_factory_order_stage_status(uuid, text) from public, anon, authenticated;
@@ -12656,7 +12929,8 @@ begin
       'factory_brand_work_assignments',
       'factory_brand_work_payments',
       'factory_brand_fabric_purchases',
-      'factory_brand_fabric_supplier_payments'
+      'factory_brand_fabric_supplier_payments',
+      'factory_brand_fabric_suppliers'
     ] loop
       if not exists (
         select 1
@@ -12693,6 +12967,7 @@ alter table public.factory_brand_work_assignments replica identity full;
 alter table public.factory_brand_work_payments replica identity full;
 alter table public.factory_brand_fabric_purchases replica identity full;
 alter table public.factory_brand_fabric_supplier_payments replica identity full;
+alter table public.factory_brand_fabric_suppliers replica identity full;
 alter table public.factory_client_model_requests replica identity full;
 alter table public.factory_cutting_stories replica identity full;
 alter table public.factory_notifications replica identity full;
