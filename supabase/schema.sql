@@ -2732,6 +2732,501 @@ create table if not exists public.factory_order_expenses (
   created_at timestamptz not null default now()
 );
 
+create table if not exists public.factory_brand_accounts (
+  id smallint primary key default 1 check (id = 1),
+  updated_at timestamptz not null default now()
+);
+insert into public.factory_brand_accounts (id)
+values (1)
+on conflict (id) do nothing;
+
+create table if not exists public.factory_brand_models (
+  id uuid primary key default gen_random_uuid(),
+  model_name text not null check (length(trim(model_name)) between 1 and 160),
+  model_code text not null default '' check (length(model_code) <= 120),
+  production_quantity integer not null check (production_quantity > 0),
+  sewing_wage_per_piece numeric(12, 2) not null default 0 check (sewing_wage_per_piece >= 0),
+  selling_price_per_piece numeric(12, 2) not null default 0 check (selling_price_per_piece >= 0),
+  created_by uuid references auth.users (id) on delete set null,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.factory_brand_inventory_items (
+  id uuid primary key default gen_random_uuid(),
+  name text not null check (length(trim(name)) between 1 and 160),
+  category text not null check (category in ('fabric', 'accessory', 'printing', 'embroidery', 'other')),
+  unit text not null check (length(trim(unit)) between 1 and 40),
+  quantity_available numeric(14, 3) not null default 0 check (quantity_available >= 0),
+  unit_cost numeric(14, 4) not null default 0 check (unit_cost >= 0),
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+create index if not exists factory_brand_inventory_name_idx
+  on public.factory_brand_inventory_items (category, name);
+
+create table if not exists public.factory_brand_model_materials (
+  id uuid primary key default gen_random_uuid(),
+  model_id uuid not null references public.factory_brand_models (id) on delete cascade,
+  inventory_item_id uuid not null references public.factory_brand_inventory_items (id) on delete restrict,
+  item_name text not null,
+  unit text not null,
+  quantity_used numeric(14, 3) not null check (quantity_used > 0),
+  unit_cost numeric(14, 4) not null check (unit_cost >= 0),
+  created_at timestamptz not null default now()
+);
+create index if not exists factory_brand_model_materials_model_idx
+  on public.factory_brand_model_materials (model_id);
+
+create table if not exists public.factory_brand_cash_transactions (
+  id uuid primary key default gen_random_uuid(),
+  direction text not null check (direction in ('income', 'expense')),
+  transaction_type text not null check (transaction_type in ('opening_capital', 'operating_expense', 'inventory_purchase', 'sewing_transfer')),
+  category text not null check (length(trim(category)) between 1 and 120),
+  description text not null default '',
+  amount numeric(14, 2) not null check (amount > 0),
+  model_id uuid references public.factory_brand_models (id) on delete set null,
+  inventory_item_id uuid references public.factory_brand_inventory_items (id) on delete set null,
+  reference_id uuid,
+  created_by uuid references auth.users (id) on delete set null,
+  created_at timestamptz not null default now()
+);
+create unique index if not exists factory_brand_cash_reference_idx
+  on public.factory_brand_cash_transactions (transaction_type, reference_id)
+  where reference_id is not null;
+create index if not exists factory_brand_cash_created_idx
+  on public.factory_brand_cash_transactions (created_at desc);
+
+create table if not exists public.factory_brand_inventory_transactions (
+  id uuid primary key default gen_random_uuid(),
+  inventory_item_id uuid not null references public.factory_brand_inventory_items (id) on delete restrict,
+  model_id uuid references public.factory_brand_models (id) on delete set null,
+  transaction_type text not null check (transaction_type in ('receipt', 'model_consumption')),
+  quantity numeric(14, 3) not null check (quantity > 0),
+  unit_cost numeric(14, 4) not null check (unit_cost >= 0),
+  description text not null default '',
+  created_by uuid references auth.users (id) on delete set null,
+  created_at timestamptz not null default now()
+);
+create index if not exists factory_brand_inventory_transactions_item_idx
+  on public.factory_brand_inventory_transactions (inventory_item_id, created_at desc);
+
+create table if not exists public.factory_brand_sewing_transfers (
+  id uuid primary key default gen_random_uuid(),
+  amount numeric(14, 2) not null check (amount > 0),
+  description text not null default '',
+  status text not null default 'pending' check (status in ('pending', 'confirmed', 'rejected')),
+  requested_by uuid references auth.users (id) on delete set null,
+  confirmed_by uuid references auth.users (id) on delete set null,
+  factory_cash_transaction_id uuid references public.factory_cash_transactions (id) on delete set null,
+  created_at timestamptz not null default now(),
+  confirmed_at timestamptz
+);
+create index if not exists factory_brand_sewing_transfers_status_idx
+  on public.factory_brand_sewing_transfers (status, created_at desc);
+
+create or replace function public.admin_record_factory_brand_cash_entry(
+  requested_entry_type text,
+  requested_category text,
+  requested_description text,
+  requested_amount numeric,
+  requested_model_id uuid default null
+)
+returns uuid
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  transaction_id uuid;
+  current_balance numeric;
+  pending_reservations numeric;
+  entry_direction text;
+begin
+  if not public.is_active_factory_admin() then
+    raise exception 'Only active admins can record brand cash entries.';
+  end if;
+  if requested_entry_type not in ('opening_capital', 'operating_expense')
+     or requested_category is null
+     or length(trim(requested_category)) not between 1 and 120
+     or requested_description is null
+     or length(requested_description) > 500
+     or requested_amount is null
+     or requested_amount <= 0 then
+    raise exception 'Invalid brand cash entry.';
+  end if;
+
+  perform 1 from public.factory_brand_accounts where id = 1 for update;
+  select coalesce(sum(case when direction = 'income' then amount else -amount end), 0)
+    into current_balance
+  from public.factory_brand_cash_transactions;
+  select coalesce(sum(amount), 0)
+    into pending_reservations
+  from public.factory_brand_sewing_transfers
+  where status = 'pending';
+
+  entry_direction := case when requested_entry_type = 'opening_capital' then 'income' else 'expense' end;
+  if entry_direction = 'expense'
+     and requested_amount > current_balance - pending_reservations then
+    raise exception 'The expense exceeds the available brand liquidity after pending sewing transfers.';
+  end if;
+  if requested_model_id is not null
+     and not exists (select 1 from public.factory_brand_models where id = requested_model_id) then
+    raise exception 'The selected brand model does not exist.';
+  end if;
+
+  insert into public.factory_brand_cash_transactions (
+    direction, transaction_type, category, description, amount, model_id, created_by
+  )
+  values (
+    entry_direction, requested_entry_type, trim(requested_category),
+    trim(requested_description), requested_amount, requested_model_id, auth.uid()
+  )
+  returning id into transaction_id;
+  update public.factory_brand_accounts set updated_at = now() where id = 1;
+  return transaction_id;
+end;
+$$;
+
+create or replace function public.admin_receive_factory_brand_inventory(
+  requested_inventory_item_id uuid,
+  requested_name text,
+  requested_category text,
+  requested_unit text,
+  requested_quantity numeric,
+  requested_unit_cost numeric,
+  requested_notes text
+)
+returns uuid
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  item_id uuid;
+  item_record public.factory_brand_inventory_items%rowtype;
+  current_balance numeric;
+  pending_reservations numeric;
+  inventory_transaction_id uuid;
+begin
+  if not public.is_active_factory_admin() then
+    raise exception 'Only active admins can receive brand inventory.';
+  end if;
+  if requested_name is null
+     or length(trim(requested_name)) not between 1 and 160
+     or requested_category not in ('fabric', 'accessory', 'printing', 'embroidery', 'other')
+     or requested_unit is null
+     or length(trim(requested_unit)) not between 1 and 40
+     or requested_quantity is null
+     or requested_quantity <= 0
+     or requested_unit_cost is null
+     or requested_unit_cost < 0
+     or requested_notes is null
+     or length(requested_notes) > 500 then
+    raise exception 'Invalid brand inventory receipt.';
+  end if;
+
+  perform 1 from public.factory_brand_accounts where id = 1 for update;
+  select coalesce(sum(case when direction = 'income' then amount else -amount end), 0)
+    into current_balance
+  from public.factory_brand_cash_transactions;
+  select coalesce(sum(amount), 0)
+    into pending_reservations
+  from public.factory_brand_sewing_transfers
+  where status = 'pending';
+  if requested_quantity * requested_unit_cost > current_balance - pending_reservations then
+    raise exception 'The inventory purchase exceeds the available brand liquidity after pending sewing transfers.';
+  end if;
+
+  if requested_inventory_item_id is not null then
+    select * into item_record
+    from public.factory_brand_inventory_items
+    where id = requested_inventory_item_id
+    for update;
+    if not found then
+      raise exception 'The selected brand inventory item does not exist.';
+    end if;
+    if item_record.category <> requested_category or item_record.unit <> trim(requested_unit) then
+      raise exception 'The inventory category and unit must match the existing item.';
+    end if;
+    item_id := item_record.id;
+  else
+    select * into item_record
+    from public.factory_brand_inventory_items
+    where lower(name) = lower(trim(requested_name))
+      and category = requested_category
+      and unit = trim(requested_unit)
+    order by created_at
+    limit 1
+    for update;
+    if found then
+      item_id := item_record.id;
+    else
+      insert into public.factory_brand_inventory_items (name, category, unit)
+      values (trim(requested_name), requested_category, trim(requested_unit))
+      returning id into item_id;
+      select * into item_record
+      from public.factory_brand_inventory_items
+      where id = item_id
+      for update;
+    end if;
+  end if;
+
+  update public.factory_brand_inventory_items
+  set quantity_available = quantity_available + requested_quantity,
+      unit_cost = case
+        when quantity_available + requested_quantity = 0 then requested_unit_cost
+        else ((quantity_available * unit_cost) + (requested_quantity * requested_unit_cost))
+          / (quantity_available + requested_quantity)
+      end,
+      updated_at = now()
+  where id = item_id;
+
+  insert into public.factory_brand_inventory_transactions (
+    inventory_item_id, transaction_type, quantity, unit_cost, description, created_by
+  )
+  values (
+    item_id, 'receipt', requested_quantity, requested_unit_cost,
+    trim(requested_notes), auth.uid()
+  )
+  returning id into inventory_transaction_id;
+
+  if round(requested_quantity * requested_unit_cost, 2) > 0 then
+    insert into public.factory_brand_cash_transactions (
+      direction, transaction_type, category, description, amount, inventory_item_id, reference_id, created_by
+    )
+    values (
+      'expense', 'inventory_purchase', 'مشتريات مخزون البراند',
+      concat_ws(' · ', trim(requested_name), nullif(trim(requested_notes), '')),
+      round(requested_quantity * requested_unit_cost, 2), item_id, inventory_transaction_id, auth.uid()
+    );
+  end if;
+  update public.factory_brand_accounts set updated_at = now() where id = 1;
+  return item_id;
+end;
+$$;
+
+create or replace function public.admin_record_factory_brand_model(
+  requested_model_name text,
+  requested_model_code text,
+  requested_production_quantity integer,
+  requested_sewing_wage_per_piece numeric,
+  requested_selling_price_per_piece numeric,
+  requested_materials jsonb
+)
+returns uuid
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  model_id uuid;
+  material_line jsonb;
+  item_record public.factory_brand_inventory_items%rowtype;
+  item_id uuid;
+  used_quantity numeric;
+begin
+  if not public.is_active_factory_admin() then
+    raise exception 'Only active admins can record brand models.';
+  end if;
+  if requested_model_name is null
+     or length(trim(requested_model_name)) not between 1 and 160
+     or length(coalesce(requested_model_code, '')) > 120
+     or requested_production_quantity is null
+     or requested_production_quantity < 1
+     or requested_sewing_wage_per_piece is null
+     or requested_sewing_wage_per_piece < 0
+     or requested_selling_price_per_piece is null
+     or requested_selling_price_per_piece < 0
+     or requested_materials is null
+     or jsonb_typeof(requested_materials) <> 'array' then
+    raise exception 'Invalid brand model costing data.';
+  end if;
+  if jsonb_array_length(requested_materials) = 0 then
+    raise exception 'At least one tracked material is required for a brand model.';
+  end if;
+
+  insert into public.factory_brand_models (
+    model_name, model_code, production_quantity, sewing_wage_per_piece,
+    selling_price_per_piece, created_by
+  )
+  values (
+    trim(requested_model_name), trim(coalesce(requested_model_code, '')),
+    requested_production_quantity, requested_sewing_wage_per_piece,
+    requested_selling_price_per_piece, auth.uid()
+  )
+  returning id into model_id;
+
+  for material_line in select value from jsonb_array_elements(requested_materials)
+  loop
+    if jsonb_typeof(material_line) <> 'object'
+       or coalesce(material_line ->> 'inventoryItemId', '') = ''
+       or coalesce(material_line ->> 'quantity', '') !~ '^[0-9]+([.][0-9]{1,3})?$'
+       or (material_line ->> 'quantity')::numeric <= 0 then
+      raise exception 'Each brand model material requires an inventory item and a positive quantity.';
+    end if;
+    item_id := (material_line ->> 'inventoryItemId')::uuid;
+    used_quantity := (material_line ->> 'quantity')::numeric;
+    select * into item_record
+    from public.factory_brand_inventory_items
+    where id = item_id
+    for update;
+    if not found then
+      raise exception 'A selected brand material does not exist.';
+    end if;
+    if item_record.quantity_available < used_quantity then
+      raise exception 'Insufficient stock for brand material: %.', item_record.name;
+    end if;
+
+    update public.factory_brand_inventory_items
+    set quantity_available = quantity_available - used_quantity,
+        updated_at = now()
+    where id = item_id;
+    insert into public.factory_brand_model_materials (
+      model_id, inventory_item_id, item_name, unit, quantity_used, unit_cost
+    )
+    values (
+      model_id, item_id, item_record.name, item_record.unit, used_quantity, item_record.unit_cost
+    );
+    insert into public.factory_brand_inventory_transactions (
+      inventory_item_id, model_id, transaction_type, quantity, unit_cost, description, created_by
+    )
+    values (
+      item_id, model_id, 'model_consumption', used_quantity, item_record.unit_cost,
+      trim(requested_model_name), auth.uid()
+    );
+  end loop;
+  return model_id;
+end;
+$$;
+
+create or replace function public.admin_create_factory_brand_sewing_transfer(
+  requested_amount numeric,
+  requested_description text
+)
+returns uuid
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  transfer_id uuid;
+  current_balance numeric;
+  pending_reservations numeric;
+begin
+  if not public.is_active_factory_admin() then
+    raise exception 'Only active admins can request brand sewing transfers.';
+  end if;
+  if requested_amount is null
+     or requested_amount <= 0
+     or requested_description is null
+     or length(requested_description) > 500 then
+    raise exception 'Enter a positive sewing transfer amount and valid description.';
+  end if;
+
+  perform 1 from public.factory_brand_accounts where id = 1 for update;
+  select coalesce(sum(case when direction = 'income' then amount else -amount end), 0)
+    into current_balance
+  from public.factory_brand_cash_transactions;
+  select coalesce(sum(amount), 0)
+    into pending_reservations
+  from public.factory_brand_sewing_transfers
+  where status = 'pending';
+  if requested_amount > current_balance - pending_reservations then
+    raise exception 'The transfer exceeds available brand liquidity after other pending sewing transfers.';
+  end if;
+
+  insert into public.factory_brand_sewing_transfers (amount, description, requested_by)
+  values (requested_amount, trim(requested_description), auth.uid())
+  returning id into transfer_id;
+  insert into public.factory_notifications (
+    actor_user_id, event_type, message, target_hash, source_table, source_id
+  )
+  values (
+    auth.uid(), 'brand_sewing_transfer_pending',
+    format('دفعة تشغيل - براند المتميز بانتظار التأكيد: %s ج.م%s',
+      requested_amount::text,
+      case when nullif(trim(requested_description), '') is null then ''
+        else format(' · %s', trim(requested_description)) end),
+    '#finance', 'factory_brand_sewing_transfers', transfer_id::text
+  );
+  update public.factory_brand_accounts set updated_at = now() where id = 1;
+  return transfer_id;
+end;
+$$;
+
+create or replace function public.admin_confirm_factory_brand_sewing_transfer(
+  requested_transfer_id uuid
+)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  transfer_record public.factory_brand_sewing_transfers%rowtype;
+  current_balance numeric;
+  other_pending_reservations numeric;
+  treasury_transaction_id uuid;
+  brand_transaction_id uuid;
+begin
+  if not public.is_active_factory_admin() then
+    raise exception 'Only active admins can confirm brand sewing transfers.';
+  end if;
+  if requested_transfer_id is null then
+    raise exception 'A valid pending sewing transfer is required.';
+  end if;
+
+  select * into transfer_record
+  from public.factory_brand_sewing_transfers
+  where id = requested_transfer_id
+  for update;
+  if not found or transfer_record.status <> 'pending' then
+    raise exception 'This sewing transfer is no longer pending.';
+  end if;
+
+  perform 1 from public.factory_brand_accounts where id = 1 for update;
+  select coalesce(sum(case when direction = 'income' then amount else -amount end), 0)
+    into current_balance
+  from public.factory_brand_cash_transactions;
+  select coalesce(sum(amount), 0)
+    into other_pending_reservations
+  from public.factory_brand_sewing_transfers
+  where status = 'pending'
+    and id <> requested_transfer_id;
+  if transfer_record.amount > current_balance - other_pending_reservations then
+    raise exception 'The brand no longer has sufficient available liquidity for this transfer.';
+  end if;
+
+  insert into public.factory_cash_transactions (
+    direction, category, description, amount, payment_method, occurred_at, created_by
+  )
+  values (
+    'income', 'دفعة تشغيل - براند المتميز',
+    concat_ws(' · ', 'دفعة تشغيل - براند المتميز', nullif(trim(transfer_record.description), '')),
+    transfer_record.amount, 'تحويل داخلي', now(), auth.uid()
+  )
+  returning id into treasury_transaction_id;
+
+  insert into public.factory_brand_cash_transactions (
+    direction, transaction_type, category, description, amount, reference_id, created_by
+  )
+  values (
+    'expense', 'sewing_transfer', 'دفعة تشغيل للخياطة',
+    coalesce(nullif(trim(transfer_record.description), ''), 'تحويل تشغيل إلى الخياطة'),
+    transfer_record.amount, requested_transfer_id, auth.uid()
+  )
+  returning id into brand_transaction_id;
+
+  update public.factory_brand_sewing_transfers
+  set status = 'confirmed',
+      confirmed_by = auth.uid(),
+      confirmed_at = now(),
+      factory_cash_transaction_id = treasury_transaction_id
+  where id = requested_transfer_id;
+  update public.factory_brand_accounts set updated_at = now() where id = 1;
+end;
+$$;
+
 create table if not exists public.factory_account_expenses (
   id uuid primary key default gen_random_uuid(),
   customer_id uuid not null references public.factory_clients (id) on delete cascade,
@@ -5117,6 +5612,13 @@ begin
 
   perform set_config('factory.reset_in_progress', 'on', true);
   delete from public.factory_auth_events where id is not null;
+  delete from public.factory_brand_sewing_transfers where id is not null;
+  delete from public.factory_brand_cash_transactions where id is not null;
+  delete from public.factory_brand_inventory_transactions where id is not null;
+  delete from public.factory_brand_model_materials where id is not null;
+  delete from public.factory_brand_models where id is not null;
+  delete from public.factory_brand_inventory_items where id is not null;
+  update public.factory_brand_accounts set updated_at = now() where id = 1;
   delete from public.factory_finished_goods where id is not null;
   delete from public.factory_worker_production_submissions where id is not null;
   delete from public.factory_fabric_transactions where id is not null;
@@ -8869,6 +9371,8 @@ as $$
 declare
   current_order public.orders%rowtype;
   fabric_reversal record;
+  related_order_ids uuid[];
+  related_submission_ids uuid[];
 begin
   if not public.is_active_factory_admin() then
     raise exception 'Only active admins can delete factory orders.';
@@ -8885,59 +9389,28 @@ begin
   if not found then
     raise exception 'Factory order not found.';
   end if;
+
+  with recursive related_orders(order_id, path) as (
+    select id, array[id]::uuid[]
+    from public.orders
+    where id = requested_order_id
+    union all
+    select child.id, related_orders.path || child.id
+    from public.orders as child
+    join related_orders on child.parent_order_id = related_orders.order_id
+    where not child.id = any(related_orders.path)
+  )
+  select array_agg(order_id order by order_id)
+    into related_order_ids
+  from related_orders;
+
+  perform 1
+  from public.orders
+  where id = any(related_order_ids)
+  order by id
+  for update;
+
   perform pg_advisory_xact_lock(hashtextextended('factory_model_serial_seq', 0));
-  if current_order.archived_at is not null then
-    raise exception 'Orders in a settled financial period cannot be deleted.';
-  end if;
-  if current_order.workflow_archived_at is not null then
-    raise exception 'Operationally archived models cannot be deleted.';
-  end if;
-  if current_order.status <> 'قيد الانتظار'
-     or current_order.paid_amount > 0
-     or current_order.operational_expenses > 0
-     or current_order.delivered_pieces > 0
-     or exists (select 1 from public.factory_deliveries where order_id = requested_order_id)
-     or exists (select 1 from public.factory_cash_transactions where order_id = requested_order_id)
-     or exists (select 1 from public.factory_order_expenses where order_id = requested_order_id)
-     or exists (select 1 from public.factory_fabric_transactions where order_id = requested_order_id)
-     or exists (
-       select 1 from public.production_stages
-       where order_id = requested_order_id
-         and (
-           completed_quantity > 0
-           or status not in ('معلق', 'قيد الانتظار', 'بانتظار')
-           or worker_id is not null
-           or nullif(trim(coalesce(worker_name, '')), '') is not null
-           or nullif(trim(coalesce(cutter_name, '')), '') is not null
-           or fabric_id is not null
-           or fabric_quantity > 0
-           or bolt_count > 0
-           or layer_count > 0
-           or nullif(trim(coalesce(technical_notes, '')), '') is not null
-         )
-     )
-     or exists (
-       select 1 from public.factory_cutting_stories
-       where source_order_id = requested_order_id
-          or approved_order_id = requested_order_id
-     )
-     or exists (
-       select 1 from public.factory_finished_goods
-       where order_id = requested_order_id
-     )
-     or exists (
-       select 1 from public.factory_cutting_requests
-       where source_order_id = requested_order_id
-         and (status not in ('pending', 'cancelled')
-           or archived_at is not null
-           or completed_story_id is not null)
-     )
-     or exists (
-       select 1 from public.orders
-       where parent_order_id = requested_order_id
-     ) then
-    raise exception 'This model has production or financial history and cannot be deleted; archive it to preserve its records.';
-  end if;
 
   for fabric_reversal in
     select movement.fabric_id,
@@ -8947,7 +9420,7 @@ begin
              else 0
            end) as quantity_delta
     from public.factory_fabric_transactions as movement
-    where movement.order_id = requested_order_id
+    where movement.order_id = any(related_order_ids)
     group by movement.fabric_id
   loop
     if fabric_reversal.quantity_delta <> 0 then
@@ -8962,19 +9435,54 @@ begin
     end if;
   end loop;
 
-  delete from public.factory_fabric_transactions
-  where order_id = requested_order_id;
-  delete from public.factory_cash_transactions
-  where order_id = requested_order_id;
-  delete from public.factory_deliveries
-  where order_id = requested_order_id;
+  with recursive related_submissions(submission_id) as (
+    select id
+    from public.factory_worker_production_submissions
+    where order_id = any(related_order_ids)
+    union
+    select child.id
+    from public.factory_worker_production_submissions as child
+    join related_submissions on child.parent_submission_id = related_submissions.submission_id
+  )
+  select array_agg(submission_id)
+    into related_submission_ids
+  from related_submissions;
+
+  delete from public.factory_finished_goods
+  where order_id = any(related_order_ids)
+     or submission_id = any(coalesce(related_submission_ids, '{}'::uuid[]));
+  delete from public.factory_worker_order_deliveries
+  where order_id = any(related_order_ids);
+  delete from public.factory_worker_production_submissions
+  where id = any(coalesce(related_submission_ids, '{}'::uuid[]));
+  delete from public.factory_client_model_requests
+  where merged_into_order_id = any(related_order_ids);
+  delete from public.factory_cutting_stories
+  where source_order_id = any(related_order_ids)
+     or approved_order_id = any(related_order_ids)
+     or set_order_id = any(related_order_ids);
+  delete from public.factory_cutting_request_reservations
+  where request_id in (
+    select id
+    from public.factory_cutting_requests
+    where source_order_id = any(related_order_ids)
+  );
   delete from public.factory_cutting_requests
-  where source_order_id = requested_order_id
-    and status in ('pending', 'cancelled')
-    and archived_at is null
-    and completed_story_id is null;
+  where source_order_id = any(related_order_ids);
+  delete from public.factory_fabric_transactions
+  where order_id = any(related_order_ids);
+  delete from public.factory_cash_transactions
+  where order_id = any(related_order_ids);
+  delete from public.factory_deliveries
+  where order_id = any(related_order_ids);
+  delete from public.factory_order_expenses
+  where order_id = any(related_order_ids);
+  delete from public.factory_notifications
+  where target_order_id = any(related_order_ids);
+  delete from public.factory_live_signals
+  where order_id = any(related_order_ids);
   delete from public.orders
-  where id = requested_order_id;
+  where id = any(related_order_ids);
   perform public.reconcile_factory_model_serial_sequence();
 end;
 $$;
@@ -9911,6 +10419,39 @@ revoke all on public.factory_finished_goods from public, anon, authenticated;
 grant select on public.factory_finished_goods to authenticated;
 alter table public.factory_cash_transactions enable row level security;
 revoke all on public.factory_cash_transactions from public, anon, authenticated;
+alter table public.factory_brand_accounts enable row level security;
+alter table public.factory_brand_models enable row level security;
+alter table public.factory_brand_inventory_items enable row level security;
+alter table public.factory_brand_model_materials enable row level security;
+alter table public.factory_brand_cash_transactions enable row level security;
+alter table public.factory_brand_inventory_transactions enable row level security;
+alter table public.factory_brand_sewing_transfers enable row level security;
+revoke all on public.factory_brand_accounts, public.factory_brand_models,
+  public.factory_brand_inventory_items, public.factory_brand_model_materials,
+  public.factory_brand_cash_transactions, public.factory_brand_inventory_transactions,
+  public.factory_brand_sewing_transfers from public, anon, authenticated;
+drop policy if exists "Admins read brand models" on public.factory_brand_models;
+create policy "Admins read brand models" on public.factory_brand_models
+  for select to authenticated using (public.is_active_factory_admin());
+drop policy if exists "Admins read brand inventory" on public.factory_brand_inventory_items;
+create policy "Admins read brand inventory" on public.factory_brand_inventory_items
+  for select to authenticated using (public.is_active_factory_admin());
+drop policy if exists "Admins read brand model materials" on public.factory_brand_model_materials;
+create policy "Admins read brand model materials" on public.factory_brand_model_materials
+  for select to authenticated using (public.is_active_factory_admin());
+drop policy if exists "Admins read brand cash ledger" on public.factory_brand_cash_transactions;
+create policy "Admins read brand cash ledger" on public.factory_brand_cash_transactions
+  for select to authenticated using (public.is_active_factory_admin());
+drop policy if exists "Admins read brand inventory transactions" on public.factory_brand_inventory_transactions;
+create policy "Admins read brand inventory transactions" on public.factory_brand_inventory_transactions
+  for select to authenticated using (public.is_active_factory_admin());
+drop policy if exists "Admins read brand sewing transfers" on public.factory_brand_sewing_transfers;
+create policy "Admins read brand sewing transfers" on public.factory_brand_sewing_transfers
+  for select to authenticated using (public.is_active_factory_admin());
+grant select on public.factory_brand_models, public.factory_brand_inventory_items,
+  public.factory_brand_model_materials, public.factory_brand_cash_transactions,
+  public.factory_brand_inventory_transactions, public.factory_brand_sewing_transfers
+  to authenticated;
 drop policy if exists "Admins read factory cash transactions" on public.factory_cash_transactions;
 create policy "Admins read factory cash transactions"
   on public.factory_cash_transactions for select to authenticated
@@ -10587,6 +11128,16 @@ revoke all on function public.read_factory_cutting_clients() from public, anon, 
 grant execute on function public.read_factory_cutting_clients() to authenticated;
 revoke all on function public.save_factory_order(uuid, uuid, text, text, integer, integer, text, text, text, text, text, integer, numeric, numeric, date, text, text, jsonb, text, jsonb, text[], text, jsonb, numeric, text, text) from public, anon, authenticated;
 grant execute on function public.save_factory_order(uuid, uuid, text, text, integer, integer, text, text, text, text, text, integer, numeric, numeric, date, text, text, jsonb, text, jsonb, text[], text, jsonb, numeric, text, text) to authenticated;
+revoke all on function public.admin_record_factory_brand_cash_entry(text, text, text, numeric, uuid) from public, anon, authenticated;
+grant execute on function public.admin_record_factory_brand_cash_entry(text, text, text, numeric, uuid) to authenticated;
+revoke all on function public.admin_receive_factory_brand_inventory(uuid, text, text, text, numeric, numeric, text) from public, anon, authenticated;
+grant execute on function public.admin_receive_factory_brand_inventory(uuid, text, text, text, numeric, numeric, text) to authenticated;
+revoke all on function public.admin_record_factory_brand_model(text, text, integer, numeric, numeric, jsonb) from public, anon, authenticated;
+grant execute on function public.admin_record_factory_brand_model(text, text, integer, numeric, numeric, jsonb) to authenticated;
+revoke all on function public.admin_create_factory_brand_sewing_transfer(numeric, text) from public, anon, authenticated;
+grant execute on function public.admin_create_factory_brand_sewing_transfer(numeric, text) to authenticated;
+revoke all on function public.admin_confirm_factory_brand_sewing_transfer(uuid) from public, anon, authenticated;
+grant execute on function public.admin_confirm_factory_brand_sewing_transfer(uuid) to authenticated;
 revoke all on function public.admin_update_factory_order_stage_status(uuid, text) from public, anon, authenticated;
 grant execute on function public.admin_update_factory_order_stage_status(uuid, text) to authenticated;
 revoke all on function public.admin_update_factory_order_metadata(uuid, text, text, text, numeric, numeric, jsonb, jsonb) from public, anon, authenticated;
@@ -11503,7 +12054,13 @@ begin
       'factory_finished_goods',
       'factory_client_model_requests',
       'factory_cutting_stories',
-      'factory_notifications'
+      'factory_notifications',
+      'factory_brand_models',
+      'factory_brand_inventory_items',
+      'factory_brand_model_materials',
+      'factory_brand_cash_transactions',
+      'factory_brand_inventory_transactions',
+      'factory_brand_sewing_transfers'
     ] loop
       if not exists (
         select 1
@@ -11529,6 +12086,12 @@ alter table public.factory_cash_transactions replica identity full;
 alter table public.factory_worker_order_deliveries replica identity full;
 alter table public.factory_worker_production_submissions replica identity full;
 alter table public.factory_finished_goods replica identity full;
+alter table public.factory_brand_models replica identity full;
+alter table public.factory_brand_inventory_items replica identity full;
+alter table public.factory_brand_model_materials replica identity full;
+alter table public.factory_brand_cash_transactions replica identity full;
+alter table public.factory_brand_inventory_transactions replica identity full;
+alter table public.factory_brand_sewing_transfers replica identity full;
 alter table public.factory_client_model_requests replica identity full;
 alter table public.factory_cutting_stories replica identity full;
 alter table public.factory_notifications replica identity full;

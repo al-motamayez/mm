@@ -244,7 +244,13 @@ function emptyDashboardData() {
     productionSubmissions: [],
     finishedGoods: [],
     workerOrderDeliveries: [],
-    workerDeliveryModels: []
+    workerDeliveryModels: [],
+    brandModels: [],
+    brandInventoryItems: [],
+    brandModelMaterials: [],
+    brandCashTransactions: [],
+    brandInventoryTransactions: [],
+    brandSewingTransfers: []
   };
 }
 
@@ -446,6 +452,28 @@ async function readDashboardData(session) {
       .select("id, customer_id, model_name, client_model_code, model_serial, factory_model_code, model_image_url, archived_at, created_at")
       .order("created_at", { ascending: false })
     : Promise.resolve({ data: [], error: null });
+  const brandReadPromises = session.role === "admin"
+    ? [
+      supabaseClient.from("factory_brand_models")
+        .select("id, model_name, model_code, production_quantity, sewing_wage_per_piece, selling_price_per_piece, created_at")
+        .order("created_at", { ascending: false }),
+      supabaseClient.from("factory_brand_inventory_items")
+        .select("id, name, category, unit, quantity_available, unit_cost, created_at, updated_at")
+        .order("name", { ascending: true }),
+      supabaseClient.from("factory_brand_model_materials")
+        .select("id, model_id, inventory_item_id, item_name, unit, quantity_used, unit_cost, created_at")
+        .order("created_at", { ascending: true }),
+      supabaseClient.from("factory_brand_cash_transactions")
+        .select("id, direction, transaction_type, category, description, amount, model_id, inventory_item_id, reference_id, created_at")
+        .order("created_at", { ascending: false }),
+      supabaseClient.from("factory_brand_inventory_transactions")
+        .select("id, inventory_item_id, model_id, transaction_type, quantity, unit_cost, description, created_at")
+        .order("created_at", { ascending: false }),
+      supabaseClient.from("factory_brand_sewing_transfers")
+        .select("id, amount, description, status, created_at, confirmed_at, factory_cash_transaction_id")
+        .order("created_at", { ascending: false })
+    ]
+    : Array.from({ length: 6 }, () => Promise.resolve({ data: [], error: null }));
   const workforceRecords = session.role === "admin"
     ? Promise.all([
       readFlexibleRecords("workforce_attendance"),
@@ -466,7 +494,7 @@ async function readDashboardData(session) {
   const accountAdjustmentsPromise = ["admin", "client"].includes(session.role)
     ? readFlexibleRecords("account_adjustments")
     : Promise.resolve([]);
-  const [payments, leaves, tasks, settlements, deliveriesResult, workerOrderDeliveriesResult, workerDeliveryModelsResult, cashTransactionsResult, accountExpensesResult, clientFabricStockResult, personalAttendance, personalAdvances, personalPayroll, workerAdvances, workerPayroll, workerExpenses, fabricsResult, fabricTransactionsResult, fabricReservationsResult, authEventsResult, productionSubmissionsResult, finishedGoodsResult, clientModelRequestsResult, cuttingStoriesResult, cuttingRequestsResult, modelCatalogResult, workforceRecordsResult, accountAdjustments] = await Promise.all([
+  const [payments, leaves, tasks, settlements, deliveriesResult, workerOrderDeliveriesResult, workerDeliveryModelsResult, cashTransactionsResult, accountExpensesResult, clientFabricStockResult, personalAttendance, personalAdvances, personalPayroll, workerAdvances, workerPayroll, workerExpenses, fabricsResult, fabricTransactionsResult, fabricReservationsResult, authEventsResult, productionSubmissionsResult, finishedGoodsResult, clientModelRequestsResult, cuttingStoriesResult, cuttingRequestsResult, modelCatalogResult, workforceRecordsResult, accountAdjustments, ...brandReadResults] = await Promise.all([
     readFlexibleRecords("payments"),
     readFlexibleRecords("leaves"),
     readFlexibleRecords("tasks"),
@@ -493,8 +521,26 @@ async function readDashboardData(session) {
     cuttingRequestsPromise,
     modelCatalogPromise,
     workforceRecords,
-    accountAdjustmentsPromise
+    accountAdjustmentsPromise,
+    ...brandReadPromises
   ]);
+  const brandDataKeys = [
+    "brandModels",
+    "brandInventoryItems",
+    "brandModelMaterials",
+    "brandCashTransactions",
+    "brandInventoryTransactions",
+    "brandSewingTransfers"
+  ];
+  brandReadResults.forEach((result, index) => {
+    if (result.error) {
+      if (["42P01", "PGRST205"].includes(result.error.code)) {
+        throw new Error("جداول براند المتميز غير موجودة. شغّل أحدث نسخة من supabase/schema.sql في SQL Editor.");
+      }
+      throw result.error;
+    }
+    data[brandDataKeys[index]] = result.data || [];
+  });
   if (["42P01", "PGRST205"].includes(deliveriesResult.error?.code)) {
     throw new Error("سجل التسليمات غير موجود في قاعدة البيانات. شغّل supabase/schema.sql كاملًا في SQL Editor.");
   }
@@ -2727,14 +2773,10 @@ function uniqueFactoryDeliveries(deliveries) {
 }
 
 async function deleteFactoryOrderFromDashboard(session, order, button) {
-  if (!orderCanBeDeleted(order)) {
-    window.factoryUI.toast("لا يمكن حذف موديل بدأ إنتاجه أو ارتبط بسجل مالي أو تسليم.", "error");
-    return;
-  }
   if (!await window.factoryUI.confirmAction({
-    title: "حذف الموديل",
-    message: `سيُحذف ${order.name || order.modelNumber || "الموديل"} فقط إذا لم يبدأ قصه ولم يرتبط بأي سجل إنتاجي أو مالي. سيرفض النظام الحذف عند وجود أثر، ويمكن عندها استخدام «إيقاف / أرشفة» للحفاظ على الحسابات والتاريخ.`,
-    confirmLabel: "حذف الموديل",
+    title: "حذف نهائي للموديل",
+    message: `تحذير نهائي: سيُحذف ${order.name || order.modelNumber || "الموديل"} وكل أوامر التشغيل والقص والتسليم والحركات المالية المرتبطة به، بما فيها الطلبيات التابعة. ستُعاد أرصدة القماش المرتبطة إلى المخزن إذا كان ذلك ممكناً. لا يمكن التراجع عن هذا الإجراء.`,
+    confirmLabel: "حذف نهائي",
     danger: true
   })) return;
   button.disabled = true;
@@ -2760,8 +2802,8 @@ async function deleteFactoryOrderFromDashboard(session, order, button) {
     document.querySelector("#order-modal")?.setAttribute("hidden", "");
     await refreshDashboard(session);
     window.factoryUI.toast(imageCleanupFailed
-      ? "تم حذف الموديل، لكن تعذر حذف إحدى صوره من التخزين."
-      : "تم حذف الموديل.");
+      ? "تم الحذف النهائي، لكن تعذر حذف إحدى صور الموديل من التخزين."
+      : "تم حذف الموديل وسجلاته المرتبطة واسترجاع القماش.");
   } catch (error) {
     if (!orderDeleted) button.disabled = false;
     reportDashboardFailure(session, orderDeleted
@@ -2790,7 +2832,7 @@ function orderCards(models, withActions = false) {
       <div class="production-compact-facts"><div><span>الألوان</span>${colorSummaryMarkup(item.colors, item.colorNames, item.colorPlyData)}</div><div><span>المقاسات</span>${sizeBadgesMarkup(item.sizes)}</div></div>
       ${withActions ? `<button class="row-action order-expense-trigger" type="button" data-add-model-expense="${escapeHtml(item.id)}">＋ إضافة مصروف خارجي</button>` : ""}
       <button class="row-action" type="button" data-open-model-id="${escapeHtml(item.id)}">التفاصيل</button>
-      ${withActions ? `<div class="order-card-actions">${canMakeSewingAvailable ? `<button class="button button-secondary" type="button" data-make-sewing-available="${escapeHtml(item.id)}">إدخال للخياطة</button>` : ""}${canManagePartialDelivery ? item.partialDeliveryEnabled ? '<span class="partial-delivery-enabled" role="status">التسليم الجزئي متاح</span>' : canEnablePartialDelivery ? `<button class="row-action partial-delivery-action" type="button" data-enable-partial-delivery="${escapeHtml(item.id)}">إتاحة للتسليم الجزئي</button>` : `<button class="row-action partial-delivery-action" type="button" disabled title="${item.archivedAt || item.workflowArchivedAt ? "لا يمكن إتاحة التسليم الجزئي لموديل مؤرشف" : "لا توجد كمية متبقية للتسليم الجزئي"}">إتاحة للتسليم الجزئي</button>` : ""}${item.archivedAt || item.workflowArchivedAt ? "" : `<button class="row-action" type="button" data-edit-kind="models" data-index="${index}">تعديل</button>`}${item.customerId ? `${item.archivedAt || item.workflowArchivedAt || LOCKED_FACTORY_ORDER_STATUSES.includes(item.status) ? "" : `<button class="row-action" type="button" data-action="record-delivery" data-index="${index}"${item.remainingPieces > 0 ? "" : " disabled"}>تسجيل تسليم</button><button class="row-action order-close-action" type="button" data-action="complete-handover" data-index="${index}"${item.quantity ? "" : " disabled"}>تسوية التسليم وإغلاق الطلب</button>`}` : '<span class="order-delete-protected">عيّن العميل قبل تسجيل أي تسليم</span>'}${item.workflowArchivedAt ? '<span class="status">مؤرشف تشغيلياً</span>' : ""}${item.archivedAt || LOCKED_FACTORY_ORDER_STATUSES.includes(item.status) ? '<span class="status">مغلق / تم التسليم</span>' : ""}${orderCanBeDeleted(item) ? `<button class="row-action order-delete-action" type="button" data-action="delete-order" data-order-id="${escapeHtml(item.id)}">حذف الموديل</button>` : !item.archivedAt && !item.workflowArchivedAt ? `<button class="row-action" type="button" data-archive-factory-order="${escapeHtml(item.id)}">إيقاف / أرشفة</button>` : ""}</div>` : ""}
+      ${withActions ? `<div class="order-card-actions">${canMakeSewingAvailable ? `<button class="button button-secondary" type="button" data-make-sewing-available="${escapeHtml(item.id)}">إدخال للخياطة</button>` : ""}${canManagePartialDelivery ? item.partialDeliveryEnabled ? '<span class="partial-delivery-enabled" role="status">التسليم الجزئي متاح</span>' : canEnablePartialDelivery ? `<button class="row-action partial-delivery-action" type="button" data-enable-partial-delivery="${escapeHtml(item.id)}">إتاحة للتسليم الجزئي</button>` : `<button class="row-action partial-delivery-action" type="button" disabled title="${item.archivedAt || item.workflowArchivedAt ? "لا يمكن إتاحة التسليم الجزئي لموديل مؤرشف" : "لا توجد كمية متبقية للتسليم الجزئي"}">إتاحة للتسليم الجزئي</button>` : ""}${item.archivedAt || item.workflowArchivedAt ? "" : `<button class="row-action" type="button" data-edit-kind="models" data-index="${index}">تعديل</button>`}${item.customerId ? `${item.archivedAt || item.workflowArchivedAt || LOCKED_FACTORY_ORDER_STATUSES.includes(item.status) ? "" : `<button class="row-action" type="button" data-action="record-delivery" data-index="${index}"${item.remainingPieces > 0 ? "" : " disabled"}>تسجيل تسليم</button><button class="row-action order-close-action" type="button" data-action="complete-handover" data-index="${index}"${item.quantity ? "" : " disabled"}>تسوية التسليم وإغلاق الطلب</button>`}` : '<span class="order-delete-protected">عيّن العميل قبل تسجيل أي تسليم</span>'}${item.workflowArchivedAt ? '<span class="status">مؤرشف تشغيلياً</span>' : ""}${item.archivedAt || LOCKED_FACTORY_ORDER_STATUSES.includes(item.status) ? '<span class="status">مغلق / تم التسليم</span>' : ""}${!item.archivedAt && !item.workflowArchivedAt ? `<button class="row-action" type="button" data-archive-factory-order="${escapeHtml(item.id)}">إيقاف / أرشفة</button>` : ""}<button class="row-action order-delete-action" type="button" data-action="delete-order" data-order-id="${escapeHtml(item.id)}">حذف نهائي</button></div>` : ""}
     </article>`;
   }).join("")}</div>`;
 }
@@ -4863,6 +4905,103 @@ function workerProductionReviewView(data) {
   "تظهر هنا تسليمات العمال الجديدة والتابعة. راجع الصورة والأعداد، ثم اعتمد التسليم أو ارفضه.")}${panel("التسليمات المرفوضة", rejectedCards.length ? `<div class="worker-submission-list">${rejectedCards.join("")}</div>` : '<div class="empty-state">لا توجد تسليمات مرفوضة.</div>')}${panel("سجل الإنتاج المستلم نهائياً", table(["الموديل","العميل","الكمية","الألوان","الصورة","العامل","تاريخ الاستلام"], confirmedRows))}`;
 }
 
+const BRAND_INVENTORY_CATEGORIES = {
+  fabric: "قماش",
+  accessory: "إكسسوارات",
+  printing: "طباعة",
+  embroidery: "تطريز",
+  other: "أخرى"
+};
+
+function brandModelCost(model, materials, cashTransactions) {
+  const materialCost = materials
+    .filter((material) => material.model_id === model.id)
+    .reduce((sum, material) => sum + Number(material.quantity_used) * Number(material.unit_cost), 0);
+  const additionalExpenses = cashTransactions
+    .filter((entry) => entry.model_id === model.id && entry.transaction_type === "operating_expense")
+    .reduce((sum, entry) => sum + Number(entry.amount), 0);
+  const laborCost = Number(model.production_quantity) * Number(model.sewing_wage_per_piece);
+  const totalCost = materialCost + laborCost + additionalExpenses;
+  const sellingTotal = Number(model.production_quantity) * Number(model.selling_price_per_piece);
+  return {
+    materialCost,
+    additionalExpenses,
+    laborCost,
+    totalCost,
+    unitCost: model.production_quantity ? totalCost / Number(model.production_quantity) : 0,
+    expectedProfit: sellingTotal - totalCost
+  };
+}
+
+function brandPendingTransfersMarkup(data) {
+  const pending = data.brandSewingTransfers.filter((transfer) => transfer.status === "pending");
+  return pending.length
+    ? table(["التاريخ","المبلغ","البيان","الإجراء"], pending.map((transfer) =>
+      `<tr><td>${formatDateTime(transfer.created_at)}</td><td>${money(transfer.amount)}</td><td>${escapeHtml(transfer.description || "دفعة تشغيل - براند المتميز")}</td><td><button class="button button-primary" type="button" data-confirm-brand-transfer="${escapeHtml(transfer.id)}">تأكيد الدفعة</button></td></tr>`
+    ))
+    : '<div class="empty-state">لا توجد دفعات تشغيل من البراند بانتظار التأكيد.</div>';
+}
+
+function brandManufacturingView(data) {
+  const cashTransactions = data.brandCashTransactions;
+  const cashBalance = cashTransactions.reduce((sum, entry) =>
+    sum + (entry.direction === "income" ? 1 : -1) * Number(entry.amount), 0);
+  const pendingAmount = data.brandSewingTransfers
+    .filter((transfer) => transfer.status === "pending")
+    .reduce((sum, transfer) => sum + Number(transfer.amount), 0);
+  const availableBalance = cashBalance - pendingAmount;
+  const inventoryValue = data.brandInventoryItems.reduce((sum, item) =>
+    sum + Number(item.quantity_available) * Number(item.unit_cost), 0);
+  const inventoryOptions = data.brandInventoryItems.map((item) =>
+    `<option value="${escapeHtml(item.id)}" data-name="${escapeHtml(item.name)}" data-category="${escapeHtml(item.category)}" data-unit="${escapeHtml(item.unit)}" data-cost="${Number(item.unit_cost)}">${escapeHtml(item.name)} · ${escapeHtml(BRAND_INVENTORY_CATEGORIES[item.category] || item.category)} · المتاح ${new Intl.NumberFormat("ar-EG-u-nu-latn", { maximumFractionDigits: 3 }).format(item.quantity_available)} ${escapeHtml(item.unit)}</option>`
+  ).join("");
+  const inventoryRows = data.brandInventoryItems.map((item) =>
+    `<tr><td>${escapeHtml(item.name)}</td><td>${escapeHtml(BRAND_INVENTORY_CATEGORIES[item.category] || item.category)}</td><td>${new Intl.NumberFormat("ar-EG-u-nu-latn", { maximumFractionDigits: 3 }).format(item.quantity_available)} ${escapeHtml(item.unit)}</td><td>${money(item.unit_cost)}</td><td>${money(Number(item.quantity_available) * Number(item.unit_cost))}</td></tr>`
+  );
+  const modelRows = data.brandModels.map((model) => {
+    const cost = brandModelCost(model, data.brandModelMaterials, cashTransactions);
+    const margin = Number(model.selling_price_per_piece) - cost.unitCost;
+    const materialSummary = data.brandModelMaterials
+      .filter((material) => material.model_id === model.id)
+      .map((material) => `${material.item_name}: ${new Intl.NumberFormat("ar-EG-u-nu-latn", { maximumFractionDigits: 3 }).format(material.quantity_used)} ${material.unit}`)
+      .join("، ");
+    return `<tr><td>${escapeHtml(model.model_name)}${model.model_code ? `<small class="brand-secondary-value">${escapeHtml(model.model_code)}</small>` : ""}</td><td>${new Intl.NumberFormat("ar-EG-u-nu-latn").format(model.production_quantity)}</td><td>${escapeHtml(materialSummary || "—")}</td><td>${money(cost.materialCost)}</td><td>${money(cost.laborCost)}</td><td>${money(cost.additionalExpenses)}</td><td>${money(cost.unitCost)}</td><td>${money(model.selling_price_per_piece)}</td><td>${money(margin)}</td><td>${money(cost.expectedProfit)}</td></tr>`;
+  });
+  const cashTypeLabels = {
+    opening_capital: "رأس مال افتتاحي",
+    operating_expense: "مصروف مباشر",
+    inventory_purchase: "شراء مخزون",
+    sewing_transfer: "تحويل للخياطة"
+  };
+  const cashRows = cashTransactions.map((entry) =>
+    `<tr><td>${formatDateTime(entry.created_at)}</td><td>${entry.direction === "income" ? "إيراد" : "مصروف"}</td><td>${escapeHtml(cashTypeLabels[entry.transaction_type] || entry.category)}</td><td>${escapeHtml(entry.description || entry.category)}</td><td>${money(entry.amount)}</td></tr>`
+  );
+  const inventoryTransactionRows = data.brandInventoryTransactions.map((transaction) => {
+    const item = data.brandInventoryItems.find((entry) => entry.id === transaction.inventory_item_id);
+    const model = data.brandModels.find((entry) => entry.id === transaction.model_id);
+    return `<tr><td>${formatDateTime(transaction.created_at)}</td><td>${escapeHtml(item?.name || "صنف غير متاح")}</td><td>${transaction.transaction_type === "receipt" ? "استلام مخزون" : "استهلاك لموديل"}</td><td>${escapeHtml(model?.model_name || transaction.description || "—")}</td><td>${new Intl.NumberFormat("ar-EG-u-nu-latn", { maximumFractionDigits: 3 }).format(transaction.quantity)} ${escapeHtml(item?.unit || "")}</td><td>${money(transaction.unit_cost)}</td></tr>`;
+  });
+  const transferRows = data.brandSewingTransfers.map((transfer) =>
+    `<tr><td>${formatDateTime(transfer.created_at)}</td><td>${money(transfer.amount)}</td><td>${escapeHtml(transfer.description || "—")}</td><td>${statusTag(transfer.status === "confirmed" ? "تم التأكيد" : transfer.status === "rejected" ? "مرفوض" : "بانتظار التأكيد")}</td></tr>`
+  );
+  const materialRow = `<div class="brand-material-row" data-brand-material-row><label class="field"><span>الخامة / المستلزم</span><select name="inventoryItemId" required><option value="">اختر من المخزن</option>${inventoryOptions}</select></label><label class="field"><span>الكمية المستخدمة</span><input name="materialQuantity" type="number" min="0.001" step="0.001" required></label><button class="row-action order-delete-action" type="button" data-remove-brand-material aria-label="حذف الخامة">حذف</button></div>`;
+  return `<section id="brand-manufacturing" class="dashboard-section brand-manufacturing">
+    <div class="clients-toolbar"><div><h2>براند المتميز</h2><p>تصنيع داخلي مستقل عن حسابات العملاء الخارجيين، مع سجل سيولة ومخزون وتكلفة خاص.</p></div><a class="button button-secondary" href="#dashboard" data-return-factory-dashboard>العودة لإدارة تشغيل المصنع</a></div>
+    <div class="stats-grid">${stat("إجمالي السيولة", money(cashBalance), "بعد الحركات المسجلة")}${stat("دفعات خياطة معلقة", money(pendingAmount), "محجوزة من الرصيد المتاح")}${stat("السيولة المتاحة", money(availableBalance), "بعد حجز الدفعات المعلقة")}${stat("قيمة المخزون الحالي", money(inventoryValue), "حسب متوسط تكلفة الشراء")}</div>
+    <div class="brand-forms-grid">
+      ${panel("رأس المال والمصروفات المباشرة", `<form class="form-grid brand-form" data-brand-cash-form><label class="field"><span>نوع الحركة</span><select name="entryType"><option value="opening_capital">إضافة رأس مال افتتاحي</option><option value="operating_expense">مصروف فوري</option></select></label><label class="field"><span>التصنيف</span><input name="category" maxlength="120" placeholder="رأس المال / طباعة / تشغيل" required></label><label class="field"><span>القيمة (ج.م)</span><input name="amount" type="number" min="0.01" step="0.01" required></label><label class="field"><span>الموديل المرتبط (اختياري)</span><select name="modelId"><option value="">بدون موديل محدد</option>${data.brandModels.map((model) => `<option value="${escapeHtml(model.id)}">${escapeHtml(model.model_name)}</option>`).join("")}</select></label><label class="field wide"><span>البيان</span><input name="description" maxlength="500" required></label><div class="form-actions"><button class="button button-primary" type="submit">تسجيل الحركة</button></div></form>`, "المصروفات المباشرة تخصم فوراً، ورأس المال يسجل كإيراد افتتاحي.")}
+      ${panel("استلام قماش ومستلزمات", `<form class="form-grid brand-form" data-brand-inventory-form><label class="field wide"><span>إضافة رصيد إلى صنف موجود (اختياري)</span><select name="inventoryItemId"><option value="">صنف جديد / مطابقة بالاسم</option>${inventoryOptions}</select></label><label class="field"><span>اسم الصنف</span><input name="name" maxlength="160" required></label><label class="field"><span>التصنيف</span><select name="category" required><option value="fabric">قماش</option><option value="accessory">إكسسوارات</option><option value="printing">طباعة</option><option value="embroidery">تطريز</option><option value="other">أخرى</option></select></label><label class="field"><span>وحدة القياس</span><input name="unit" maxlength="40" placeholder="متر / قطعة / كجم" required></label><label class="field"><span>الكمية</span><input name="quantity" type="number" min="0.001" step="0.001" required></label><label class="field"><span>تكلفة الوحدة (ج.م)</span><input name="unitCost" type="number" min="0" step="0.0001" required></label><label class="field wide"><span>ملاحظات</span><input name="notes" maxlength="500"></label><div class="form-actions"><button class="button button-primary" type="submit">استلام وخصم تكلفة الشراء</button></div></form>`, "تضاف الكمية للمخزون وتخصم قيمة الشراء مباشرة من سيولة البراند.")}
+      ${panel("تسجيل موديل وحساب تكلفته", `<form class="form-grid brand-form" data-brand-model-form><label class="field"><span>اسم الموديل</span><input name="modelName" maxlength="160" required></label><label class="field"><span>كود الموديل (اختياري)</span><input name="modelCode" maxlength="120"></label><label class="field"><span>كمية الإنتاج المخططة</span><input name="quantity" type="number" min="1" step="1" required></label><label class="field"><span>أجر الخياطة للقطعة (ج.م)</span><input name="sewingWage" type="number" min="0" step="0.01" required></label><label class="field"><span>سعر البيع للقطعة (ج.م)</span><input name="sellingPrice" type="number" min="0" step="0.01" required></label><div class="field wide"><span>خامات ومستلزمات الموديل</span><div class="brand-material-list" data-brand-material-list>${materialRow}</div><button class="row-action" type="button" data-add-brand-material>＋ إضافة خامة / مستلزم</button><small>عند حفظ الموديل تخصم الكميات من المخزون وتثبت تكلفة المخزون وقت الاستهلاك.</small></div><div class="form-actions"><button class="button button-primary" type="submit">حفظ الموديل وخصم خاماته</button></div></form>`, "تكلفة الموديل = الخامات المستهلكة + أجر الخياطة؛ وهامش الربح المتوقع = سعر البيع − تكلفة القطعة.")}
+      ${panel("إرسال دفعة تشغيل للخياطة", `<form class="form-grid brand-form" data-brand-transfer-form><label class="field"><span>المبلغ (ج.م)</span><input name="amount" type="number" min="0.01" step="0.01" required></label><label class="field wide"><span>البيان</span><input name="description" maxlength="500" placeholder="دفعة تشغيل للخياطة" required></label><div class="form-actions"><button class="button button-primary" type="submit">إرسال الدفعة للتأكيد</button></div></form>`, "تحجز الدفعة المعلقة من السيولة المتاحة، ولا تخصم نهائياً إلا بعد تأكيد الإدارة.")}
+    </div>
+    ${panel("مخزن البراند", table(["الصنف","النوع","الرصيد","متوسط تكلفة الوحدة","قيمة الرصيد"], inventoryRows))}
+    ${panel("تكلفة وتسعير موديلات البراند", table(["الموديل","كمية الإنتاج","الخامات والمستلزمات المستخدمة","تكلفة الخامات","أجر الخياطة","مصروفات تشغيل مباشرة","تكلفة القطعة","سعر البيع","ربح القطعة المتوقع","إجمالي الربح المتوقع"], modelRows))}
+    ${panel("حركة مخزون البراند", table(["التاريخ","الصنف","نوع الحركة","الموديل / البيان","الكمية","تكلفة الوحدة"], inventoryTransactionRows))}
+    ${panel("سجل السيولة", table(["التاريخ","الاتجاه","نوع الحركة","البيان","المبلغ"], cashRows))}
+    ${panel("دفعات تشغيل البراند", table(["التاريخ","المبلغ","البيان","الحالة"], transferRows))}
+  </section>`;
+}
+
 function adminView(data, accounts) {
   const activeOrders = data.models.filter((order) => !order.archivedAt && !order.workflowArchivedAt);
   const totalUnits = activeOrders.reduce((sum, item) => sum + Number(item.quantity), 0);
@@ -4971,7 +5110,7 @@ function adminView(data, accounts) {
           <div class="field"><label for="model-remaining">المتبقي المتوقع بعد العربون</label><output id="model-remaining" class="calculated-value">0 ج.م</output></div>
           <div class="field"><label for="client-balance-preview">الرصيد المتوقع للعميل بعد الحفظ</label><output id="client-balance-preview" class="calculated-value">اختر العميل</output></div>
         </div></section>
-        <div class="form-actions"><button class="button button-primary" type="submit">حفظ الطلبية</button><button class="row-action" type="button" data-cancel-edit hidden>إلغاء التعديل</button><button class="row-action order-delete-action" type="button" data-delete-order-from-editor hidden>حذف الموديل</button><button class="row-action" type="button" data-close-order>إغلاق</button></div>
+        <div class="form-actions"><button class="button button-primary" type="submit">حفظ الطلبية</button><button class="row-action" type="button" data-cancel-edit hidden>إلغاء التعديل</button><button class="row-action order-delete-action" type="button" data-delete-order-from-editor hidden>حذف نهائي</button><button class="row-action" type="button" data-close-order>إغلاق</button></div>
       </form><div data-order-cutting-editor hidden></div></section></div>
       <div class="modal-backdrop" id="delivery-modal" hidden><section class="modal-card delivery-modal-card" role="dialog" aria-modal="true" aria-labelledby="delivery-modal-title"><button class="modal-close" type="button" data-close-delivery aria-label="إغلاق">×</button><h2 id="delivery-modal-title">تسجيل تسليم جديد</h2><p id="delivery-modal-description">أدخل كمية هذه الدفعة واسم مستلمها؛ ستُضاف إلى إجمالي ما تم تسليمه حتى الآن.</p><form id="delivery-form" class="modal-form"><input type="hidden" name="orderId"><input type="hidden" name="finalize" value=""><label for="delivery-order-select" data-delivery-order-field hidden>الطلبية الجاهزة</label><select id="delivery-order-select" name="orderSelector" data-delivery-order-field hidden required></select><div data-set-delivery-fields hidden><label for="delivery-component-type">نوع التسليم للترنج</label><select id="delivery-component-type" name="componentType"><option value="set">ترنج كامل (تيشيرت + بنطلون)</option><option value="tshirt">تيشيرت فقط</option><option value="pants">بنطلون فقط</option></select><div class="form-section-grid"><label class="field" data-tshirt-delivery-field><span>عدد التيشيرتات المسلّمة</span><input name="tshirtQuantity" type="number" min="0" step="1" value="0"></label><label class="field" data-pants-delivery-field><span>عدد البنطلونات المسلّمة</span><input name="pantsQuantity" type="number" min="0" step="1" value="0"></label></div></div><label for="delivery-mode" data-delivery-mode-field hidden>طريقة إدخال التسليم</label><select id="delivery-mode" name="deliveryMode" data-delivery-mode-field hidden><option value="total">إدخال الإجمالي فقط</option><option value="detailed">حسب اللون والمقاس</option></select><div id="delivery-allocation" data-delivery-allocation hidden></div><label for="delivery-quantity" id="delivery-quantity-label">كمية التسليم</label><input id="delivery-quantity" name="quantity" type="number" min="1" step="1" required><label for="delivery-recipient">اسم المستلم</label><input id="delivery-recipient" name="recipientName" required><div class="form-actions"><button class="button button-primary" type="submit">تسجيل التسليم</button><button class="row-action" type="button" data-close-delivery>إلغاء</button></div></form></section></div>
     </section>
@@ -4980,6 +5119,7 @@ function adminView(data, accounts) {
     <section id="cutting" class="dashboard-section">${adminCuttingTransferView(data)}</section>
     <section id="sewing" class="dashboard-section">${adminSewingView(data)}</section>
     <section id="finance" class="dashboard-section">
+      ${panel("دفعات تشغيل واردة من براند المتميز", brandPendingTransfersMarkup(data), "تأكيد الدفعة يضيفها إلى خزينة المصنع ويخصمها من سيولة البراند في عملية واحدة.")}
       <div class="client-management-tabs finance-management-tabs" role="tablist" aria-label="حسابات العملاء والمصاريف">
         <button type="button" role="tab" aria-selected="${activeFinanceTab === "payments"}" class="client-management-tab${activeFinanceTab === "payments" ? " active" : ""}" data-finance-tab="payments">الدفعات المالية</button>
         <button type="button" role="tab" aria-selected="${activeFinanceTab === "ledger"}" class="client-management-tab${activeFinanceTab === "ledger" ? " active" : ""}" data-finance-tab="ledger">الداخل والخارج</button>
@@ -4990,6 +5130,7 @@ function adminView(data, accounts) {
       </div>
       <div data-finance-panel="ledger"${activeFinanceTab === "ledger" ? "" : " hidden"}>${cashLedgerView(data)}</div>
     </section>
+    ${brandManufacturingView(data)}
     <section id="workers-production" class="dashboard-section">${workerProductionReviewView(data)}${panel("طلبات وأذونات الانصراف", table(["الموظف","التاريخ","السبب","الحالة","إجراء"], data.leaves.map((item, index) => `<tr><td>${escapeHtml(item.name)}</td><td>${formatRecordDate(item.date)}</td><td>${escapeHtml(item.reason)}</td><td>${statusTag(item.status)}</td><td>${item.status === "قيد المراجعة" ? `<button class="row-action" data-action="approve-leave" data-index="${index}" type="button">اعتماد</button> <button class="row-action" data-action="deny-leave" data-index="${index}" type="button">رفض</button>` : "—"}</td></tr>`)))}</section>
     ${workforceView(data)}
     ${fabricStockView(data, true)}
@@ -5425,11 +5566,7 @@ function cuttingHistoryView(data, allowRepeat = false, sewingView = false, canMa
     .map((cut) => {
       const order = data.models.find((entry) => entry.id === cut.order);
       const managementAction = canManageRecords && order
-        ? order.workflowArchivedAt
-          ? '<span class="status">مؤرشف تشغيلياً</span>'
-          : orderCanBeDeleted(order)
-            ? `<button type="button" class="row-action order-delete-action" data-action="delete-order" data-order-id="${escapeHtml(order.id)}">حذف</button>`
-            : `<button type="button" class="row-action" data-archive-factory-order="${escapeHtml(order.id)}">إيقاف / أرشفة</button>`
+        ? `${!order.archivedAt && !order.workflowArchivedAt ? `<button type="button" class="row-action" data-archive-factory-order="${escapeHtml(order.id)}">إيقاف / أرشفة</button>` : ""}<button type="button" class="row-action order-delete-action" data-action="delete-order" data-order-id="${escapeHtml(order.id)}">حذف نهائي</button>`
         : "";
       return `<tr>
         <td><span class="register-model-cell">${modelImageMarkup(cut.modelImageUrl || cut.modelImageUrls, `صورة الموديل ${cut.model}`, "register-thumbnail") || '<span class="register-thumbnail-placeholder" aria-hidden="true">▣</span>'}<span>${escapeHtml(cut.model)}</span></span></td>
@@ -6468,6 +6605,7 @@ function navigationItems(role, info, session = null) {
   if (role === "admin") {
     return [
       { id: "dashboard", icon: "▦", label: "لوحة التحكم" },
+      { id: "brand-manufacturing", icon: "✦", label: "براند المتميز" },
       { id: "clients", icon: "◇", label: "إدارة العملاء" },
       { id: "orders", icon: "▤", label: "الموديلات والطلبيات" },
       { id: "records", icon: "▣", label: "سجلات الموديلات والقصات" },
@@ -9173,7 +9311,7 @@ function navigateToNotification(session, notification) {
       modal.querySelector("[data-edit-model-from-details]").hidden = Boolean(order.archivedAt);
       const deleteButton = modal.querySelector("[data-action='delete-order']");
       deleteButton.dataset.orderId = order.id;
-      deleteButton.hidden = !orderCanBeDeleted(order);
+      deleteButton.hidden = session.role !== "admin";
       modal.hidden = false;
     }
   }, 0);
@@ -9220,7 +9358,13 @@ function subscribeToFactoryUpdates(session) {
       .on("postgres_changes", { event: "*", schema: "public", table: "factory_cash_transactions" }, (payload) => scheduleRealtimeRefresh(session, "الحركة النقدية", payload))
       .on("postgres_changes", { event: "*", schema: "public", table: "factory_auth_events" }, (payload) => scheduleRealtimeRefresh(session, "تسجيلات الدخول والحسابات", payload))
       .on("postgres_changes", { event: "*", schema: "public", table: "factory_clients" }, (payload) => scheduleRealtimeRefresh(session, "ملفات العملاء", payload))
-      .on("postgres_changes", { event: "*", schema: "public", table: "factory_client_model_requests" }, (payload) => scheduleRealtimeRefresh(session, "طلبات قصص العملاء", payload));
+      .on("postgres_changes", { event: "*", schema: "public", table: "factory_client_model_requests" }, (payload) => scheduleRealtimeRefresh(session, "طلبات قصص العملاء", payload))
+      .on("postgres_changes", { event: "*", schema: "public", table: "factory_brand_models" }, (payload) => scheduleRealtimeRefresh(session, "موديلات البراند", payload))
+      .on("postgres_changes", { event: "*", schema: "public", table: "factory_brand_inventory_items" }, (payload) => scheduleRealtimeRefresh(session, "مخزون البراند", payload))
+      .on("postgres_changes", { event: "*", schema: "public", table: "factory_brand_model_materials" }, (payload) => scheduleRealtimeRefresh(session, "تكلفة موديلات البراند", payload))
+      .on("postgres_changes", { event: "*", schema: "public", table: "factory_brand_cash_transactions" }, (payload) => scheduleRealtimeRefresh(session, "سيولة البراند", payload))
+      .on("postgres_changes", { event: "*", schema: "public", table: "factory_brand_inventory_transactions" }, (payload) => scheduleRealtimeRefresh(session, "حركات مخزون البراند", payload))
+      .on("postgres_changes", { event: "*", schema: "public", table: "factory_brand_sewing_transfers" }, (payload) => scheduleRealtimeRefresh(session, "دفعات تشغيل البراند", payload));
   }
   realtimeChannel = channel.subscribe((status, error) => {
       if (status === "SUBSCRIBED") return;
@@ -12366,9 +12510,157 @@ function bindProductionDetailsModal(session) {
   });
 }
 
+function bindBrandManufacturingActions(session) {
+  document.querySelectorAll("[data-brand-cash-form]").forEach((form) => form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const submit = form.querySelector('[type="submit"]');
+    submit.disabled = true;
+    try {
+      const { error } = await supabaseClient.rpc("admin_record_factory_brand_cash_entry", {
+        requested_entry_type: form.elements.entryType.value,
+        requested_category: String(form.elements.category.value).trim(),
+        requested_description: String(form.elements.description.value).trim(),
+        requested_amount: Number(form.elements.amount.value),
+        requested_model_id: form.elements.modelId.value || null
+      });
+      if (error?.code === "PGRST202") throw new Error("إجراء تسجيل حركة سيولة البراند غير موجود. شغّل أحدث نسخة من supabase/schema.sql.");
+      if (error) throw error;
+      await refreshDashboard(session);
+      window.factoryUI.toast("تم تسجيل حركة سيولة براند المتميز.");
+    } catch (error) {
+      if (submit.isConnected) submit.disabled = false;
+      reportDashboardFailure(session, "تعذر تسجيل حركة سيولة البراند", error);
+    }
+  }));
+  document.querySelectorAll("[data-brand-inventory-form]").forEach((form) => {
+    form.elements.inventoryItemId.addEventListener("change", () => {
+      const option = form.elements.inventoryItemId.selectedOptions[0];
+      if (!option?.value) return;
+      form.elements.name.value = option.dataset.name || "";
+      form.elements.category.value = option.dataset.category || "other";
+      form.elements.unit.value = option.dataset.unit || "";
+      if (!form.elements.unitCost.value) form.elements.unitCost.value = option.dataset.cost || "0";
+    });
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const submit = form.querySelector('[type="submit"]');
+      submit.disabled = true;
+      try {
+        const { error } = await supabaseClient.rpc("admin_receive_factory_brand_inventory", {
+          requested_inventory_item_id: form.elements.inventoryItemId.value || null,
+          requested_name: String(form.elements.name.value).trim(),
+          requested_category: form.elements.category.value,
+          requested_unit: String(form.elements.unit.value).trim(),
+          requested_quantity: Number(form.elements.quantity.value),
+          requested_unit_cost: Number(form.elements.unitCost.value),
+          requested_notes: String(form.elements.notes.value).trim()
+        });
+        if (error?.code === "PGRST202") throw new Error("إجراء استلام مخزون البراند غير موجود. شغّل أحدث نسخة من supabase/schema.sql.");
+        if (error) throw error;
+        await refreshDashboard(session);
+        window.factoryUI.toast("تم استلام الصنف وخصم تكلفة الشراء من سيولة البراند.");
+      } catch (error) {
+        if (submit.isConnected) submit.disabled = false;
+        reportDashboardFailure(session, "تعذر استلام مخزون البراند", error);
+      }
+    });
+  });
+  document.querySelectorAll("[data-brand-model-form]").forEach((form) => form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const materials = [...form.querySelectorAll("[data-brand-material-row]")].map((row) => ({
+      inventoryItemId: row.querySelector('[name="inventoryItemId"]').value,
+      quantity: Number(row.querySelector('[name="materialQuantity"]').value)
+    }));
+    if (!materials.length || materials.some((material) => !material.inventoryItemId || !Number.isFinite(material.quantity) || material.quantity <= 0)) {
+      window.factoryUI.toast("اختر صنفاً من المخزون وأدخل كمية صحيحة لكل خامة مستخدمة.", "error");
+      return;
+    }
+    const submit = form.querySelector('[type="submit"]');
+    submit.disabled = true;
+    try {
+      const { error } = await supabaseClient.rpc("admin_record_factory_brand_model", {
+        requested_model_name: String(form.elements.modelName.value).trim(),
+        requested_model_code: String(form.elements.modelCode.value).trim(),
+        requested_production_quantity: Number(form.elements.quantity.value),
+        requested_sewing_wage_per_piece: Number(form.elements.sewingWage.value),
+        requested_selling_price_per_piece: Number(form.elements.sellingPrice.value),
+        requested_materials: materials
+      });
+      if (error?.code === "PGRST202") throw new Error("إجراء تسجيل موديل البراند غير موجود. شغّل أحدث نسخة من supabase/schema.sql.");
+      if (error) throw error;
+      await refreshDashboard(session);
+      window.factoryUI.toast("تم تسجيل الموديل وتثبيت تكلفته وخصم خاماته من المخزون.");
+    } catch (error) {
+      if (submit.isConnected) submit.disabled = false;
+      reportDashboardFailure(session, "تعذر حفظ موديل البراند", error);
+    }
+  }));
+  document.querySelectorAll("[data-add-brand-material]").forEach((button) => button.addEventListener("click", () => {
+    const list = button.closest("form").querySelector("[data-brand-material-list]");
+    const firstRow = list.querySelector("[data-brand-material-row]");
+    if (firstRow) list.insertAdjacentHTML("beforeend", firstRow.outerHTML);
+  }));
+  document.querySelectorAll("[data-brand-material-list]").forEach((list) => list.addEventListener("click", (event) => {
+    const removeButton = event.target.closest("[data-remove-brand-material]");
+    if (!removeButton) return;
+    const rows = list.querySelectorAll("[data-brand-material-row]");
+    const row = removeButton.closest("[data-brand-material-row]");
+    if (rows.length === 1) {
+      row.querySelector('[name="inventoryItemId"]').value = "";
+      row.querySelector('[name="materialQuantity"]').value = "";
+      return;
+    }
+    row.remove();
+  }));
+  document.querySelectorAll("[data-brand-transfer-form]").forEach((form) => form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const submit = form.querySelector('[type="submit"]');
+    submit.disabled = true;
+    try {
+      const { error } = await supabaseClient.rpc("admin_create_factory_brand_sewing_transfer", {
+        requested_amount: Number(form.elements.amount.value),
+        requested_description: String(form.elements.description.value).trim()
+      });
+      if (error?.code === "PGRST202") throw new Error("إجراء إرسال دفعة الخياطة غير موجود. شغّل أحدث نسخة من supabase/schema.sql.");
+      if (error) throw error;
+      await refreshDashboard(session);
+      window.factoryUI.toast("أُرسلت دفعة تشغيل البراند إلى إدارة المصنع للتأكيد، وحُجزت من السيولة المتاحة.");
+    } catch (error) {
+      if (submit.isConnected) submit.disabled = false;
+      reportDashboardFailure(session, "تعذر إرسال دفعة تشغيل البراند", error);
+    }
+  }));
+  document.querySelectorAll("[data-confirm-brand-transfer]").forEach((button) => button.addEventListener("click", async () => {
+    const transfer = dashboardData.brandSewingTransfers.find((entry) => entry.id === button.dataset.confirmBrandTransfer);
+    if (!transfer || transfer.status !== "pending") {
+      window.factoryUI.toast("دفعة التشغيل لم تعد بانتظار التأكيد.", "error");
+      return;
+    }
+    if (!await window.factoryUI.confirmAction({
+      title: "تأكيد دفعة تشغيل - براند المتميز",
+      message: `سيُضاف ${money(transfer.amount)} إلى خزينة المصنع، ويُخصم المبلغ نفسه من سيولة البراند.`,
+      confirmLabel: "تأكيد وإضافة للخزينة"
+    })) return;
+    button.disabled = true;
+    try {
+      const { error } = await supabaseClient.rpc("admin_confirm_factory_brand_sewing_transfer", {
+        requested_transfer_id: transfer.id
+      });
+      if (error?.code === "PGRST202") throw new Error("إجراء تأكيد دفعة الخياطة غير موجود. شغّل أحدث نسخة من supabase/schema.sql.");
+      if (error) throw error;
+      await refreshDashboard(session);
+      window.factoryUI.toast("تأكدت الدفعة وأُضيفت إلى خزينة المصنع وخُصمت من سيولة البراند.");
+    } catch (error) {
+      if (button.isConnected) button.disabled = false;
+      reportDashboardFailure(session, "تعذر تأكيد دفعة تشغيل البراند", error);
+    }
+  }));
+}
+
 function bindActions(session) {
   bindModelImageLightbox();
   bindProductionDetailsModal(session);
+  if (session.role === "admin") bindBrandManufacturingActions(session);
   document.querySelectorAll("[data-register-tab]").forEach((button) => button.addEventListener("click", () => {
     activeRegisterTab = button.dataset.registerTab;
     updateRegisterTabs();
@@ -13162,7 +13454,7 @@ function bindActions(session) {
     orderForm.querySelector("[data-cancel-edit]").hidden = false;
     const deleteOrderButton = orderForm.querySelector("[data-delete-order-from-editor]");
     deleteOrderButton.dataset.orderId = currentOrder.id;
-    deleteOrderButton.hidden = !orderCanBeDeleted(currentOrder);
+    deleteOrderButton.hidden = session.role !== "admin";
     document.querySelector("#order-modal-title").textContent = "تعديل بيانات الموديل";
     updateOrderTotals();
     orderModal.hidden = false;
