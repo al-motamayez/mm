@@ -1544,15 +1544,76 @@ declare
   current_original_total_pieces integer;
   current_workflow_archived_at timestamptz;
   current_work_stages text[];
+  current_stage_prices jsonb;
   matched_client_id uuid;
   resolved_model_name text;
   normalized_color_names jsonb;
   requested_initial_stage text;
   requested_initial_stage_status text;
+  recorded_stage record;
 begin
   if not public.is_active_factory_admin() then
     raise exception 'Only active admins can create or edit factory orders.';
   end if;
+
+  if requested_order_id is not null then
+    select work_stages, stage_prices
+      into current_work_stages, current_stage_prices
+    from public.orders
+    where id = requested_order_id
+    for update;
+    if found then
+      for recorded_stage in
+        select stage.stage_name
+        from public.production_stages as stage
+        where stage.order_id = requested_order_id
+          and stage.stage_name <> 'delivery'
+          and not (stage.stage_name = any(coalesce(requested_work_stages, '{}'::text[])))
+          and (
+            stage.completed_quantity > 0
+            or stage.status not in ('معلق', 'قيد الانتظار')
+            or stage.worker_id is not null
+            or nullif(trim(coalesce(stage.worker_name, '')), '') is not null
+            or nullif(trim(coalesce(stage.cutter_name, '')), '') is not null
+            or nullif(trim(coalesce(stage.fabric, '')), '') is not null
+            or stage.fabric_id is not null
+            or stage.layer_count > 0
+            or stage.bolt_count > 0
+            or stage.fabric_quantity > 0
+            or nullif(trim(coalesce(stage.technical_notes, '')), '') is not null
+          )
+        order by coalesce(array_position(current_work_stages, stage.stage_name), 2147483647),
+          stage.stage_name
+      loop
+        requested_work_stages := array_append(
+          coalesce(requested_work_stages, '{}'::text[]),
+          recorded_stage.stage_name
+        );
+        if requested_pricing_mode = 'stages'
+           and coalesce(jsonb_typeof(requested_stage_prices), '') = 'object' then
+          requested_stage_prices := jsonb_set(
+            requested_stage_prices,
+            array[recorded_stage.stage_name],
+            coalesce(current_stage_prices -> recorded_stage.stage_name, to_jsonb('0'::text)),
+            true
+          );
+        end if;
+      end loop;
+      if requested_pricing_mode = 'stages'
+         and coalesce(jsonb_typeof(requested_stage_prices), '') = 'object' then
+        select coalesce(sum(
+          case
+            when stage_price.price ~ '^[0-9]+([.][0-9]{1,2})?$'
+              then stage_price.price::numeric
+            else 0
+          end
+        ), 0)
+          into requested_price_per_piece
+        from jsonb_each_text(requested_stage_prices) as stage_price(stage_name, price);
+      end if;
+    end if;
+  end if;
+
   if (length(trim(coalesce(requested_model_name, ''))) = 0
       and length(trim(coalesce(requested_model_number, ''))) = 0)
     or requested_customer_id is null
