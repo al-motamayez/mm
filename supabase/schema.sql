@@ -2346,6 +2346,59 @@ begin
 end;
 $$;
 
+create or replace function public.admin_update_factory_order_metadata(
+  requested_order_id uuid,
+  requested_model_type text,
+  requested_cutting_mode text,
+  requested_set_pricing_mode text,
+  requested_tshirt_price numeric,
+  requested_pants_price numeric,
+  requested_component_quantities jsonb,
+  requested_delivered_components jsonb
+)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if not public.is_active_factory_admin() then
+    raise exception 'Only active admins can update factory model metadata.';
+  end if;
+  if requested_order_id is null
+     or requested_model_type is null
+     or requested_model_type not in ('single_tshirt', 'single_pants', 'set')
+     or requested_cutting_mode is null
+     or requested_cutting_mode not in ('shared', 'separate')
+     or requested_set_pricing_mode is null
+     or requested_set_pricing_mode not in ('set', 'components')
+     or requested_tshirt_price is null
+     or requested_tshirt_price < 0
+     or requested_pants_price is null
+     or requested_pants_price < 0
+     or requested_component_quantities is null
+     or jsonb_typeof(requested_component_quantities) <> 'object'
+     or requested_delivered_components is null
+     or jsonb_typeof(requested_delivered_components) <> 'object' then
+    raise exception 'Invalid factory model metadata.';
+  end if;
+
+  update public.orders
+  set model_type = requested_model_type,
+      cutting_mode = requested_cutting_mode,
+      set_pricing_mode = requested_set_pricing_mode,
+      tshirt_price = requested_tshirt_price,
+      pants_price = requested_pants_price,
+      component_quantities = requested_component_quantities,
+      delivered_components = requested_delivered_components
+  where id = requested_order_id
+    and archived_at is null;
+  if not found then
+    raise exception 'Factory order not found or archived.';
+  end if;
+end;
+$$;
+
 create or replace function public.admin_set_factory_order_status(
   requested_order_id uuid,
   requested_status text
@@ -10475,6 +10528,8 @@ revoke all on function public.save_factory_order(uuid, uuid, text, text, integer
 grant execute on function public.save_factory_order(uuid, uuid, text, text, integer, integer, text, text, text, text, text, integer, numeric, numeric, date, text, text, jsonb, text, jsonb, text[], text, jsonb, numeric, text, text) to authenticated;
 revoke all on function public.admin_update_factory_order_stage_status(uuid, text) from public, anon, authenticated;
 grant execute on function public.admin_update_factory_order_stage_status(uuid, text) to authenticated;
+revoke all on function public.admin_update_factory_order_metadata(uuid, text, text, text, numeric, numeric, jsonb, jsonb) from public, anon, authenticated;
+grant execute on function public.admin_update_factory_order_metadata(uuid, text, text, text, numeric, numeric, jsonb, jsonb) to authenticated;
 revoke all on function public.admin_set_factory_order_status(uuid, text) from public, anon, authenticated;
 grant execute on function public.admin_set_factory_order_status(uuid, text) to authenticated;
 revoke all on function public.record_factory_delivery(uuid, integer, text) from public, anon, authenticated;

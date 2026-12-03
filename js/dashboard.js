@@ -9410,18 +9410,19 @@ async function persistFactoryOrder(order, changes = {}) {
   }
   if (error) throw error;
   if (data) {
-    const { error: setMetadataError } = await supabaseClient
-      .from("orders")
-      .update({
-        model_type: updated.modelType || "single_tshirt",
-        cutting_mode: updated.cuttingMode || "shared",
-        set_pricing_mode: updated.setPricingMode || "set",
-        tshirt_price: Number(updated.tshirtPrice || 0),
-        pants_price: Number(updated.pantsPrice || 0),
-        component_quantities: updated.componentQuantities || { tshirt: 0, pants: 0 },
-        delivered_components: updated.deliveredComponents || { tshirt: 0, pants: 0 }
-      })
-      .eq("id", data);
+    const { error: setMetadataError } = await supabaseClient.rpc("admin_update_factory_order_metadata", {
+      requested_order_id: data,
+      requested_model_type: updated.modelType || "single_tshirt",
+      requested_cutting_mode: updated.cuttingMode || "shared",
+      requested_set_pricing_mode: updated.setPricingMode || "set",
+      requested_tshirt_price: Number(updated.tshirtPrice || 0),
+      requested_pants_price: Number(updated.pantsPrice || 0),
+      requested_component_quantities: updated.componentQuantities || { tshirt: 0, pants: 0 },
+      requested_delivered_components: updated.deliveredComponents || { tshirt: 0, pants: 0 }
+    });
+    if (setMetadataError?.code === "PGRST202") {
+      throw new Error("دالة حفظ بيانات نوع الموديل غير موجودة. شغّل supabase/schema.sql كاملًا في SQL Editor.");
+    }
     if (setMetadataError) throw setMetadataError;
   }
   return data;
