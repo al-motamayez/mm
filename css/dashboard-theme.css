@@ -2387,3 +2387,219 @@ body[data-dashboard-role] [data-return-factory-dashboard] {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+body[data-dashboard-role] .app-shell.brand-app-active .sidebar,
+body[data-dashboard-role] .app-shell.brand-app-active .sidebar-backdrop,
+body[data-dashboard-role] .app-shell.brand-app-active .topbar {
+  display: none !important;
+}
+
+body[data-dashboard-role] .app-shell.brand-app-active .main-content {
+  width: 100%;
+  min-height: 100vh;
+  margin: 0;
+  padding: 18px clamp(12px, 2vw, 30px) 36px;
+}
+
+body[data-dashboard-role] .brand-manufacturing {
+  width: 100%;
+  max-width: 1680px;
+  margin: 0 auto;
+}
+
+body[data-dashboard-role] .brand-app-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  flex-wrap: wrap;
+  margin-bottom: 16px;
+  padding: 16px 18px;
+  border: 1px solid #28564d;
+  border-radius: 16px;
+  background: linear-gradient(110deg, #163d36, #172b2e 75%);
+  box-shadow: 0 12px 30px #00000025;
+}
+
+body[data-dashboard-role] .brand-app-identity {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 190px;
+}
+
+body[data-dashboard-role] .brand-app-identity img {
+  width: 58px;
+  height: 58px;
+  object-fit: contain;
+  filter: brightness(0) invert(1);
+}
+
+body[data-dashboard-role] .brand-app-identity strong,
+body[data-dashboard-role] .brand-app-identity small {
+  display: block;
+}
+
+body[data-dashboard-role] .brand-app-identity strong {
+  color: #f5fff9;
+  font-size: 19px;
+}
+
+body[data-dashboard-role] .brand-app-identity small {
+  margin-top: 4px;
+  color: #b7d7cc;
+}
+
+body[data-dashboard-role] .brand-app-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+body[data-dashboard-role] .brand-app-summary span {
+  display: grid;
+  gap: 3px;
+  min-width: 120px;
+  padding: 9px 12px;
+  border: 1px solid #ffffff20;
+  border-radius: 10px;
+  color: #d3e9df;
+  font-size: 12px;
+}
+
+body[data-dashboard-role] .brand-app-summary strong {
+  color: #ffffff;
+  font-size: 14px;
+}
+
+body[data-dashboard-role] .brand-return-button {
+  white-space: nowrap;
+}
+
+body[data-dashboard-role] .brand-app-layout {
+  display: grid;
+  grid-template-columns: minmax(170px, 205px) minmax(0, 1fr);
+  align-items: start;
+  gap: 16px;
+}
+
+body[data-dashboard-role] .brand-subnav {
+  position: sticky;
+  top: 14px;
+  display: grid;
+  gap: 5px;
+  padding: 10px;
+  border: 1px solid var(--app-line);
+  border-radius: 14px;
+  background: #111a23;
+}
+
+body[data-dashboard-role] .brand-subnav a {
+  display: block;
+  padding: 10px 12px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  color: var(--app-muted);
+  text-decoration: none;
+  transition: background .16s ease, color .16s ease, border-color .16s ease;
+}
+
+body[data-dashboard-role] .brand-subnav a:hover,
+body[data-dashboard-role] .brand-subnav a[aria-current="page"] {
+  border-color: #28564d;
+  color: #e5fff5;
+  background: #17352f;
+}
+
+body[data-dashboard-role] .brand-app-content,
+body[data-dashboard-role] .brand-page {
+  min-width: 0;
+}
+
+body[data-dashboard-role] .brand-page > .panel,
+body[data-dashboard-role] .brand-page > .dashboard-panel {
+  margin-bottom: 14px;
+}
+
+body[data-dashboard-role] .brand-size-list {
+  display: grid;
+  gap: 8px;
+  margin: 8px 0;
+}
+
+body[data-dashboard-role] .brand-size-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(90px, 140px) auto;
+  align-items: center;
+  gap: 8px;
+}
+
+body[data-dashboard-role] .brand-inline-status-form,
+body[data-dashboard-role] .brand-inline-payment-form {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 170px;
+  margin: 3px 0;
+}
+
+body[data-dashboard-role] .brand-inline-status-form input,
+body[data-dashboard-role] .brand-inline-status-form select,
+body[data-dashboard-role] .brand-inline-payment-form input,
+body[data-dashboard-role] .brand-inline-payment-form select {
+  flex: 1 1 120px;
+  min-width: 90px;
+  max-width: 200px;
+}
+
+body[data-dashboard-role] .brand-inline-payment-form input[name="notes"] {
+  flex-basis: 110px;
+}
+
+@media (max-width: 850px) {
+  body[data-dashboard-role] .brand-app-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  body[data-dashboard-role] .brand-subnav {
+    position: static;
+    display: flex;
+    overflow-x: auto;
+    gap: 5px;
+  }
+
+  body[data-dashboard-role] .brand-subnav a {
+    flex: 0 0 auto;
+    white-space: nowrap;
+  }
+}
+
+@media (max-width: 560px) {
+  body[data-dashboard-role] .brand-app-header {
+    align-items: stretch;
+    gap: 12px;
+    padding: 13px;
+  }
+
+  body[data-dashboard-role] .brand-app-identity {
+    min-width: 0;
+  }
+
+  body[data-dashboard-role] .brand-app-summary {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  body[data-dashboard-role] .brand-app-summary span {
+    min-width: 0;
+  }
+
+  body[data-dashboard-role] .brand-return-button {
+    width: 100%;
+  }
+
+  body[data-dashboard-role] .brand-size-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
