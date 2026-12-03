@@ -463,6 +463,9 @@ async function readDashboardData(session) {
       supabaseClient.from("factory_brand_models")
         .select("id, model_name, model_code, model_serial, production_quantity, sewing_wage_per_piece, selling_price_per_piece, fabric_item_id, fabric_quantity_per_piece, fabric_waste_percent, fabric_planned_quantity, fabric_unit_cost, production_status, current_assignee, status_notes, created_at")
         .order("created_at", { ascending: false }),
+      supabaseClient.from("factory_brand_model_components")
+        .select("id, model_id, component_order, component_name, created_at")
+        .order("component_order", { ascending: true }),
       supabaseClient.from("factory_brand_inventory_items")
         .select("id, name, category, fabric_type, color, package_count, unit, quantity_available, unit_cost, created_at, updated_at")
         .order("name", { ascending: true }),
@@ -479,7 +482,7 @@ async function readDashboardData(session) {
         .select("id, amount, description, status, created_at, confirmed_at, factory_cash_transaction_id")
         .order("created_at", { ascending: false }),
       supabaseClient.from("factory_brand_cutting_records")
-        .select("id, model_id, fabric_item_id, quantity, size_breakdown, fabric_quantity, fabric_unit_cost, cutter_name, notes, created_at")
+        .select("id, model_id, component_id, fabric_item_id, quantity, size_breakdown, fabric_quantity, fabric_unit_cost, cutter_name, notes, created_at")
         .order("created_at", { ascending: false }),
       supabaseClient.from("factory_brand_work_assignments")
         .select("id, model_id, process_type, contractor_name, quantity, total_amount, status, notes, assigned_at, updated_at")
@@ -488,16 +491,16 @@ async function readDashboardData(session) {
         .select("id, assignment_id, amount, notes, created_at")
         .order("created_at", { ascending: false }),
       supabaseClient.from("factory_brand_fabric_purchases")
-        .select("id, inventory_item_id, supplier_id, supplier_name, fabric_name, fabric_type, color, unit, quantity, package_count, unit_price, total_amount, payment_terms, payment_due_date, notes, created_at")
+        .select("id, inventory_item_id, supplier_id, supplier_name, fabric_name, fabric_type, color, unit, quantity, package_count, unit_price, total_amount, payment_terms, first_payment_date, payment_due_date, payment_due_in_days, notes, created_at")
         .order("created_at", { ascending: false }),
       supabaseClient.from("factory_brand_fabric_supplier_payments")
-        .select("id, purchase_id, amount, payment_method, notes, created_at")
+        .select("id, purchase_id, amount, paid_on, payment_method, notes, created_at")
         .order("created_at", { ascending: false }),
       supabaseClient.from("factory_brand_fabric_suppliers")
         .select("id, name, created_at")
         .order("name", { ascending: true })
     ]
-    : Array.from({ length: 12 }, () => Promise.resolve({ data: [], error: null }));
+    : Array.from({ length: 13 }, () => Promise.resolve({ data: [], error: null }));
   const workforceRecords = session.role === "admin"
     ? Promise.all([
       readFlexibleRecords("workforce_attendance"),
@@ -550,6 +553,7 @@ async function readDashboardData(session) {
   ]);
   const brandDataKeys = [
     "brandModels",
+    "brandModelComponents",
     "brandInventoryItems",
     "brandModelMaterials",
     "brandCashTransactions",
@@ -4950,42 +4954,47 @@ const BRAND_INVENTORY_CATEGORIES = {
 const BRAND_PRODUCTION_STATUSES = {
   planned: "قيد التخطيط",
   cutting: "في القص",
-  dyeing: "في الصباغة",
+  dyeing: "مرحلة خارجية قديمة",
   printing: "في الطباعة",
   sewing: "في الخياطة",
+  embroidery: "في التطريز",
+  eyelet: "في تركيب العراوي",
   ready: "جاهز",
   finished: "منتهي"
 };
 
 const BRAND_PROCESS_LABELS = {
-  dyeing: "صباغة",
+  dyeing: "خدمة قديمة",
   printing: "طباعة",
-  sewing: "خياطة"
+  sewing: "خياطة",
+  embroidery: "تطريز",
+  eyelet: "عراوي"
 };
 
 function brandModelCost(model, materials, cashTransactions, cuttingRecords, assignments, workPayments) {
   const modelMaterials = materials.filter((material) => material.model_id === model.id);
-  const materialCost = modelMaterials
-    .filter((material) => !["rib", "eyelet"].includes(material.inventory_category))
-    .reduce((sum, material) => sum + Number(material.quantity_used) * Number(material.unit_cost), 0);
-  const ribCost = modelMaterials
-    .filter((material) => material.inventory_category === "rib")
-    .reduce((sum, material) => sum + Number(material.quantity_used) * Number(material.unit_cost), 0);
-  const eyeletCost = modelMaterials
-    .filter((material) => material.inventory_category === "eyelet")
+  const costOfMaterials = (categories) => modelMaterials
+    .filter((material) => categories.includes(material.inventory_category))
     .reduce((sum, material) => sum
       + Number(material.quantity_used) * Number(material.unit_cost)
-      + Number(material.installation_cost || 0), 0);
+      + (material.inventory_category === "eyelet" ? Number(material.installation_cost || 0) : 0), 0);
+  const accessoryCost = costOfMaterials(["accessory", "other"]);
+  const ribCost = costOfMaterials(["rib"]);
+  const eyeletCost = costOfMaterials(["eyelet"]);
+  const printingMaterialCost = costOfMaterials(["printing"]);
+  const embroideryMaterialCost = costOfMaterials(["embroidery"]);
   const modelCuttingRecords = cuttingRecords.filter((record) => record.model_id === model.id);
   const fabricCost = modelCuttingRecords.length
     ? modelCuttingRecords.reduce((sum, record) =>
       sum + Number(record.fabric_quantity) * Number(record.fabric_unit_cost), 0)
     : Number(model.fabric_planned_quantity || 0) * Number(model.fabric_unit_cost || 0);
   const modelAssignments = assignments.filter((assignment) => assignment.model_id === model.id);
+  const processCosts = (processType) => modelAssignments
+    .filter((assignment) => assignment.process_type === processType)
+    .reduce((sum, assignment) => sum + Number(assignment.total_amount), 0);
   const assignedSewingQuantity = modelAssignments
     .filter((assignment) => assignment.process_type === "sewing")
     .reduce((sum, assignment) => sum + Number(assignment.quantity), 0);
-  const assignmentCost = modelAssignments.reduce((sum, assignment) => sum + Number(assignment.total_amount), 0);
   const workPaymentIds = new Set(workPayments.map((payment) => payment.id));
   const additionalExpenses = cashTransactions
     .filter((entry) => entry.model_id === model.id
@@ -4994,20 +5003,33 @@ function brandModelCost(model, materials, cashTransactions, cuttingRecords, assi
     .reduce((sum, entry) => sum + Number(entry.amount), 0);
   const unassignedSewingQuantity = Math.max(Number(model.production_quantity) - assignedSewingQuantity, 0);
   const estimatedSewingCost = unassignedSewingQuantity * Number(model.sewing_wage_per_piece);
-  const totalCost = materialCost + ribCost + eyeletCost + fabricCost
-    + assignmentCost + estimatedSewingCost + additionalExpenses;
+  const printingCost = printingMaterialCost + processCosts("printing");
+  const embroideryCost = embroideryMaterialCost + processCosts("embroidery");
+  const sewingCost = processCosts("sewing") + estimatedSewingCost;
+  const eyeletProcessCost = eyeletCost + processCosts("eyelet");
+  const legacyProcessCost = processCosts("dyeing");
+  const assignmentCost = modelAssignments.reduce((sum, assignment) => sum + Number(assignment.total_amount), 0);
+  const totalCost = accessoryCost + ribCost + eyeletProcessCost + fabricCost
+    + printingCost + embroideryCost + sewingCost + legacyProcessCost + additionalExpenses;
   const sellingTotal = Number(model.production_quantity) * Number(model.selling_price_per_piece);
+  const hasPricing = Number(model.production_quantity) > 0 && Number(model.selling_price_per_piece) > 0;
   return {
-    materialCost,
+    accessoryCost,
     ribCost,
-    eyeletCost,
+    eyeletCost: eyeletProcessCost,
+    printingCost,
+    embroideryCost,
+    sewingCost,
+    legacyProcessCost,
     fabricCost,
     additionalExpenses,
     assignmentCost,
     estimatedSewingCost,
     totalCost,
     unitCost: model.production_quantity ? totalCost / Number(model.production_quantity) : 0,
-    expectedProfit: sellingTotal - totalCost
+    expectedRevenue: sellingTotal,
+    expectedProfit: hasPricing ? sellingTotal - totalCost : null,
+    hasPricing
   };
 }
 
@@ -5029,6 +5051,7 @@ function brandSizeSummary(sizeBreakdown) {
 
 function brandManufacturingView(data) {
   const cashTransactions = data.brandCashTransactions;
+  const todayDateString = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
   const cashBalance = cashTransactions.reduce((sum, entry) =>
     sum + (entry.direction === "income" ? 1 : -1) * Number(entry.amount), 0);
   const pendingAmount = data.brandSewingTransfers
@@ -5041,43 +5064,87 @@ function brandManufacturingView(data) {
     item.category === "fabric" && item.fabric_type !== "rib");
   const ribItems = data.brandInventoryItems.filter((item) =>
     item.category === "fabric" && item.fabric_type === "rib");
-  const supplies = data.brandInventoryItems.filter((item) => item.category !== "fabric");
+  const supplies = data.brandInventoryItems.filter((item) =>
+    ["accessory", "other"].includes(item.category));
+  const eyeletItems = data.brandInventoryItems.filter((item) => item.category === "eyelet");
   const fabricOptions = fabricItems.map((item) =>
     `<option value="${escapeHtml(item.id)}" data-fabric-type="fabric" data-name="${escapeHtml(item.name)}" data-color="${escapeHtml(item.color || "")}" data-unit="${escapeHtml(item.unit)}" data-cost="${Number(item.unit_cost)}">${escapeHtml(item.name)}${item.color ? ` · ${escapeHtml(item.color)}` : ""} · ${money(item.unit_cost)}/${escapeHtml(item.unit)} · متاح ${new Intl.NumberFormat("ar-EG-u-nu-latn", { maximumFractionDigits: 3 }).format(item.quantity_available)}</option>`
   );
   const ribOptions = ribItems.map((item) =>
-    `<option value="${escapeHtml(item.id)}" data-fabric-type="rib" data-name="${escapeHtml(item.name)}" data-color="${escapeHtml(item.color || "")}" data-unit="${escapeHtml(item.unit)}" data-cost="${Number(item.unit_cost)}">${escapeHtml(item.name)}${item.color ? ` · ${escapeHtml(item.color)}` : ""} · ${money(item.unit_cost)}/${escapeHtml(item.unit)} · متاح ${new Intl.NumberFormat("ar-EG-u-nu-latn", { maximumFractionDigits: 3 }).format(item.quantity_available)}</option>`
+    `<option value="${escapeHtml(item.id)}" data-category="rib" data-fabric-type="rib" data-name="${escapeHtml(item.name)}" data-color="${escapeHtml(item.color || "")}" data-unit="${escapeHtml(item.unit)}" data-cost="${Number(item.unit_cost)}">${escapeHtml(item.name)}${item.color ? ` · ${escapeHtml(item.color)}` : ""} · ${money(item.unit_cost)}/${escapeHtml(item.unit)} · متاح ${new Intl.NumberFormat("ar-EG-u-nu-latn", { maximumFractionDigits: 3 }).format(item.quantity_available)}</option>`
   ).join("");
   const modelOptions = data.brandModels.map((model) =>
-    `<option value="${escapeHtml(model.id)}">${escapeHtml(model.model_name)}${model.model_code ? ` · ${escapeHtml(model.model_code)}` : ""}</option>`
+    `<option value="${escapeHtml(model.id)}" data-production-quantity="${Number(model.production_quantity) || ""}">${escapeHtml(model.model_name)}${model.model_code ? ` · ${escapeHtml(model.model_code)}` : ""}</option>`
   ).join("");
   const supplyOptions = supplies.map((item) =>
     `<option value="${escapeHtml(item.id)}" data-name="${escapeHtml(item.name)}" data-category="${escapeHtml(item.category)}" data-unit="${escapeHtml(item.unit)}" data-cost="${Number(item.unit_cost)}">${escapeHtml(item.name)} · ${new Intl.NumberFormat("ar-EG-u-nu-latn", { maximumFractionDigits: 3 }).format(item.quantity_available)} ${escapeHtml(item.unit)}</option>`
   ).join("");
-  const materialOptions = supplies.map((item) =>
+  const eyeletOptions = eyeletItems.map((item) =>
+    `<option value="${escapeHtml(item.id)}" data-category="eyelet" data-unit="${escapeHtml(item.unit)}">${escapeHtml(item.name)} · ${new Intl.NumberFormat("ar-EG-u-nu-latn", { maximumFractionDigits: 3 }).format(item.quantity_available)} ${escapeHtml(item.unit)}</option>`
+  ).join("");
+  const allMaterialOptions = supplies.map((item) =>
     `<option value="${escapeHtml(item.id)}" data-category="${escapeHtml(item.category)}" data-unit="${escapeHtml(item.unit)}">${escapeHtml(item.name)} · ${new Intl.NumberFormat("ar-EG-u-nu-latn", { maximumFractionDigits: 3 }).format(item.quantity_available)} ${escapeHtml(item.unit)}</option>`
   ).join("");
+  const componentOptions = data.brandModelComponents.map((component) =>
+    `<option value="${escapeHtml(component.id)}" data-model-id="${escapeHtml(component.model_id)}">${escapeHtml(component.component_name)}</option>`
+  ).join("");
+  const componentsForModel = (modelId) => data.brandModelComponents
+    .filter((component) => component.model_id === modelId)
+    .sort((left, right) => left.component_order - right.component_order);
+  const modelCosts = new Map(data.brandModels.map((model) => [model.id, brandModelCost(
+    model, data.brandModelMaterials, cashTransactions, data.brandCuttingRecords,
+    data.brandWorkAssignments, data.brandWorkPayments
+  )]));
   const modelRows = data.brandModels.map((model) => {
-    const cost = brandModelCost(model, data.brandModelMaterials, cashTransactions,
-      data.brandCuttingRecords, data.brandWorkAssignments, data.brandWorkPayments);
+    const cost = modelCosts.get(model.id);
     const sellingPrice = Number(model.selling_price_per_piece);
-    const margin = sellingPrice - cost.unitCost;
-    const marginPercentage = sellingPrice > 0
-      ? `${new Intl.NumberFormat("ar-EG-u-nu-latn", { maximumFractionDigits: 2 }).format((margin / sellingPrice) * 100)}%`
-      : "—";
-    const materialSummary = data.brandModelMaterials
-      .filter((material) => material.model_id === model.id)
-      .map((material) => `${material.item_name}: ${new Intl.NumberFormat("ar-EG-u-nu-latn", { maximumFractionDigits: 3 }).format(material.quantity_used)} ${material.unit}${material.installation_cost > 0 ? ` + تركيب ${money(material.installation_cost)}` : ""}`)
-      .join("، ");
-    return `<tr><td>${escapeHtml(model.model_name)}${model.model_code ? `<small class="brand-secondary-value">${escapeHtml(model.model_code)}</small>` : ""}</td><td>${new Intl.NumberFormat("ar-EG-u-nu-latn").format(model.production_quantity)}</td><td>${escapeHtml(BRAND_PRODUCTION_STATUSES[model.production_status] || model.production_status || "قيد التخطيط")}</td><td>${escapeHtml(model.current_assignee || "—")}</td><td>${escapeHtml(materialSummary || "—")}</td><td>${money(cost.fabricCost)}</td><td>${money(cost.ribCost)}</td><td>${money(cost.materialCost)}</td><td>${money(cost.eyeletCost)}</td><td>${money(cost.assignmentCost + cost.estimatedSewingCost)}</td><td>${money(cost.additionalExpenses)}</td><td>${money(cost.unitCost)}</td><td>${money(sellingPrice)}</td><td>${money(margin)}</td><td>${marginPercentage}</td><td>${money(cost.expectedProfit)}</td></tr>`;
+    const components = componentsForModel(model.id).map((component) => component.component_name).join(" + ") || "—";
+    const profitCell = cost.expectedProfit === null
+      ? '<span class="status muted">أدخل العدد وسعر البيع</span>'
+      : `<span class="brand-profit-value ${cost.expectedProfit >= 0 ? "positive" : "negative"}">${money(cost.expectedProfit >= 0 ? cost.expectedProfit : Math.abs(cost.expectedProfit))}${cost.expectedProfit >= 0 ? " ربح" : " خسارة"}</span>`;
+    return `<tr><td>${escapeHtml(model.model_name)}<small class="brand-secondary-value">${escapeHtml(model.model_code || "—")}</small></td><td>${escapeHtml(components)}</td><td>${model.production_quantity ? new Intl.NumberFormat("ar-EG-u-nu-latn").format(model.production_quantity) : "لم يحدد"}</td><td>${money(cost.fabricCost + cost.ribCost)}</td><td>${money(cost.accessoryCost)}</td><td>${money(cost.printingCost)}</td><td>${money(cost.eyeletCost)}</td><td>${money(cost.sewingCost)}</td><td>${money(cost.embroideryCost)}</td><td>${money(cost.legacyProcessCost + cost.additionalExpenses)}</td><td>${money(cost.totalCost)}</td><td>${cost.hasPricing ? money(cost.unitCost) : "—"}</td><td>${money(sellingPrice)}</td><td>${profitCell}</td><td><form class="brand-inline-status-form" data-brand-model-pricing="${escapeHtml(model.id)}"><input name="sellingPrice" type="number" min="0" step="0.01" value="${sellingPrice}" aria-label="سعر بيع القطعة"><input name="sewingWage" type="number" min="0" step="0.01" value="${Number(model.sewing_wage_per_piece)}" aria-label="أجر خياطة القطعة"><button class="row-action" type="submit">حفظ التسعير</button></form></td></tr>`;
   });
+  const costChartCategories = [
+    ["القماش والريب", (cost) => cost.fabricCost + cost.ribCost],
+    ["المستلزمات", (cost) => cost.accessoryCost],
+    ["الطباعة", (cost) => cost.printingCost],
+    ["العراوي", (cost) => cost.eyeletCost],
+    ["الخياطة", (cost) => cost.sewingCost],
+    ["التطريز", (cost) => cost.embroideryCost],
+    ["تكاليف أخرى", (cost) => cost.legacyProcessCost + cost.additionalExpenses]
+  ];
+  const brandTotalCost = [...modelCosts.values()].reduce((sum, cost) => sum + cost.totalCost, 0);
+  const pricedModels = data.brandModels.filter((model) => modelCosts.get(model.id).hasPricing);
+  const brandTotalRevenue = pricedModels.reduce((sum, model) => sum + modelCosts.get(model.id).expectedRevenue, 0);
+  const brandProfitLoss = brandTotalRevenue - brandTotalCost;
+  const chartBar = (label, amount, max, kind = "cost") =>
+    `<div class="brand-chart-row"><span>${escapeHtml(label)}</span><div class="brand-chart-track"><i class="brand-chart-bar ${kind}" style="width:${max > 0 ? Math.max(amount > 0 ? 1 : 0, Math.min(amount / max * 100, 100)) : 0}%"></i></div><strong>${money(amount)}</strong></div>`;
+  const brandCostBreakdown = costChartCategories.map(([label, amountForCost]) => [
+    label,
+    [...modelCosts.values()].reduce((sum, cost) => sum + amountForCost(cost), 0)
+  ]);
+  const brandChartMax = Math.max(brandTotalCost, brandTotalRevenue, 1);
+  const allModelsPriced = data.brandModels.length > 0 && pricedModels.length === data.brandModels.length;
+  const profitStatus = allModelsPriced
+    ? `<strong class="brand-profit-value ${brandProfitLoss >= 0 ? "positive" : "negative"}">${brandProfitLoss >= 0 ? "إجمالي الربح المتوقع" : "إجمالي الخسارة المتوقعة"}: ${money(Math.abs(brandProfitLoss))}</strong>`
+    : '<span class="status muted">أكمل كمية الإنتاج وسعر البيع لكل الموديلات لعرض إجمالي الربح والخسارة بدقة.</span>';
+  const modelProfitCharts = data.brandModels.map((model) => {
+    const cost = modelCosts.get(model.id);
+    const result = cost.hasPricing
+      ? `<span class="brand-profit-value ${cost.expectedProfit >= 0 ? "positive" : "negative"}">${cost.expectedProfit >= 0 ? "ربح" : "خسارة"}: ${money(Math.abs(cost.expectedProfit))}</span>`
+      : '<span class="status muted">غير مسعر بعد</span>';
+    const breakdown = costChartCategories.map(([label, amountForCost]) => [label, amountForCost(cost)]);
+    const max = Math.max(cost.totalCost, cost.expectedRevenue, 1);
+    return `<details class="brand-model-chart"><summary>${escapeHtml(model.model_name)} · ${escapeHtml(model.model_code || "")} · ${result}</summary><div class="brand-chart-content">${chartBar("قيمة البيع المتوقعة", cost.expectedRevenue, max, "revenue")}${chartBar("إجمالي التكلفة", cost.totalCost, max, "cost")}${breakdown.map(([label, amount]) => chartBar(label, amount, max)).join("")}</div></details>`;
+  }).join("");
   const modelHistoryRows = data.brandModels.map((model) =>
-    `<tr><td>${escapeHtml(model.model_name)}</td><td>${escapeHtml(model.model_code || "—")}</td><td>${new Intl.NumberFormat("ar-EG-u-nu-latn").format(model.production_quantity)}</td><td>${escapeHtml(BRAND_PRODUCTION_STATUSES[model.production_status] || model.production_status || "قيد التخطيط")}</td><td>${escapeHtml(model.current_assignee || "—")}</td><td>${formatDateTime(model.created_at)}</td></tr>`
+    `<tr><td>${escapeHtml(model.model_name)}</td><td>${escapeHtml(model.model_code || "—")}</td><td>${componentsForModel(model.id).map((component) => escapeHtml(component.component_name)).join(" + ")}</td><td>${model.production_quantity ? new Intl.NumberFormat("ar-EG-u-nu-latn").format(model.production_quantity) : "لم يحدد"}</td><td>${escapeHtml(BRAND_PRODUCTION_STATUSES[model.production_status] || model.production_status || "قيد التخطيط")}</td><td>${escapeHtml(model.current_assignee || "—")}</td><td>${componentsForModel(model.id).length < 2 ? `<form class="brand-inline-status-form" data-brand-add-component="${escapeHtml(model.id)}"><input name="componentName" maxlength="120" value="القطعة الثانية" aria-label="اسم التفصيلة الثانية" required><button class="row-action" type="submit">إضافة تفصيلة</button></form>` : "—"}</td><td>${formatDateTime(model.created_at)}</td></tr>`
   );
   const cutRows = data.brandCuttingRecords.map((record) => {
     const model = data.brandModels.find((entry) => entry.id === record.model_id);
     const fabric = data.brandInventoryItems.find((entry) => entry.id === record.fabric_item_id);
-    return `<tr><td>${escapeHtml(model?.model_name || "موديل محذوف")}</td><td>${new Intl.NumberFormat("ar-EG-u-nu-latn").format(record.quantity)}</td><td>${escapeHtml(brandSizeSummary(record.size_breakdown))}</td><td>${escapeHtml(fabric?.name || "قماش محذوف")}</td><td>${new Intl.NumberFormat("ar-EG-u-nu-latn", { maximumFractionDigits: 3 }).format(record.fabric_quantity)} ${escapeHtml(fabric?.unit || "")}</td><td>${escapeHtml(record.cutter_name)}</td><td>${escapeHtml(record.notes || "—")}</td><td>${formatDateTime(record.created_at)}</td></tr>`;
+    const component = data.brandModelComponents.find((entry) => entry.id === record.component_id);
+    return `<tr><td>${escapeHtml(model?.model_name || "موديل محذوف")}</td><td>${escapeHtml(component?.component_name || "—")}</td><td>${new Intl.NumberFormat("ar-EG-u-nu-latn").format(record.quantity)}</td><td>${escapeHtml(brandSizeSummary(record.size_breakdown))}</td><td>${escapeHtml(fabric?.name || "قماش محذوف")}</td><td>${new Intl.NumberFormat("ar-EG-u-nu-latn", { maximumFractionDigits: 3 }).format(record.fabric_quantity)} ${escapeHtml(fabric?.unit || "")}</td><td>${escapeHtml(record.cutter_name)}</td><td>${escapeHtml(record.notes || "—")}</td><td>${formatDateTime(record.created_at)}</td></tr>`;
   });
   const statusOptions = (selected) => Object.entries(BRAND_PRODUCTION_STATUSES)
     .map(([value, label]) => `<option value="${value}"${selected === value ? " selected" : ""}>${label}</option>`)
@@ -5096,44 +5163,52 @@ function brandManufacturingView(data) {
     current.paid += assignmentPayments(assignment);
     contractorTotals.set(key, current);
   });
-  const contractorRows = [...contractorTotals.values()].map((contractor) =>
-    `<tr><td>${escapeHtml(BRAND_PROCESS_LABELS[contractor.process] || contractor.process)}</td><td>${escapeHtml(contractor.name)}</td><td>${money(contractor.due)}</td><td>${money(contractor.paid)}</td><td>${money(contractor.due - contractor.paid)}</td></tr>`
-  );
   const assignmentRows = data.brandWorkAssignments.map((assignment) => {
     const model = data.brandModels.find((entry) => entry.id === assignment.model_id);
     const paid = assignmentPayments(assignment);
     const remaining = Math.max(Number(assignment.total_amount) - paid, 0);
     return `<tr><td>${escapeHtml(model?.model_name || "موديل محذوف")}</td><td>${escapeHtml(BRAND_PROCESS_LABELS[assignment.process_type] || assignment.process_type)}</td><td>${escapeHtml(assignment.contractor_name)}</td><td>${new Intl.NumberFormat("ar-EG-u-nu-latn").format(assignment.quantity)}</td><td>${money(assignment.total_amount)}</td><td>${money(paid)}</td><td>${money(remaining)}</td><td><form class="brand-inline-status-form" data-brand-assignment-status="${escapeHtml(assignment.id)}"><select name="status" aria-label="حالة التكليف">${[["assigned","مكلّف"],["in_progress","قيد التنفيذ"],["completed","مكتمل"]].map(([value,label]) => `<option value="${value}"${assignment.status === value ? " selected" : ""}>${label}</option>`).join("")}</select><button class="row-action" type="submit">تحديث</button></form>${remaining > 0 ? `<form class="brand-inline-payment-form" data-brand-work-payment="${escapeHtml(assignment.id)}"><input name="amount" type="number" min="0.01" max="${remaining.toFixed(2)}" step="0.01" placeholder="قيمة الدفعة" required><input name="notes" maxlength="500" placeholder="بيان"><button class="row-action" type="submit">تسجيل سداد</button></form>` : '<span class="status">تم السداد</span>'}</td></tr>`;
   });
-  const workPaymentRows = data.brandWorkPayments.map((payment) => {
-    const assignment = data.brandWorkAssignments.find((entry) => entry.id === payment.assignment_id);
-    const model = assignment && data.brandModels.find((entry) => entry.id === assignment.model_id);
-    return `<tr><td>${formatDateTime(payment.created_at)}</td><td>${escapeHtml(model?.model_name || "موديل محذوف")}</td><td>${escapeHtml(BRAND_PROCESS_LABELS[assignment?.process_type] || assignment?.process_type || "—")}</td><td>${escapeHtml(assignment?.contractor_name || "مكلّف محذوف")}</td><td>${money(payment.amount)}</td><td>${escapeHtml(payment.notes || "—")}</td></tr>`;
-  });
+  const contractorRowsForProcess = (processType) => [...contractorTotals.values()]
+    .filter((contractor) => contractor.process === processType)
+    .map((contractor) =>
+      `<tr><td>${escapeHtml(contractor.name)}</td><td>${money(contractor.due)}</td><td>${money(contractor.paid)}</td><td>${money(contractor.due - contractor.paid)}</td></tr>`
+    );
+  const workPaymentRowsForProcess = (processType) => data.brandWorkPayments
+    .filter((payment) => data.brandWorkAssignments.some((assignment) =>
+      assignment.id === payment.assignment_id && assignment.process_type === processType))
+    .map((payment) => {
+      const assignment = data.brandWorkAssignments.find((entry) => entry.id === payment.assignment_id);
+      const model = assignment && data.brandModels.find((entry) => entry.id === assignment.model_id);
+      return `<tr><td>${formatDateTime(payment.created_at)}</td><td>${escapeHtml(model?.model_name || "موديل محذوف")}</td><td>${escapeHtml(assignment?.contractor_name || "مكلّف محذوف")}</td><td>${money(payment.amount)}</td><td>${escapeHtml(payment.notes || "—")}</td></tr>`;
+    });
   const fabricPurchaseTotals = new Map();
   const purchasePaidAmount = (purchase) => data.brandFabricPayments
     .filter((payment) => payment.purchase_id === purchase.id)
     .reduce((sum, payment) => sum + Number(payment.amount), 0);
+  data.brandFabricSuppliers.forEach((supplier) => fabricPurchaseTotals.set(supplier.id, { total: 0, paid: 0 }));
   data.brandFabricPurchases.forEach((purchase) => {
     const current = fabricPurchaseTotals.get(purchase.supplier_id) || { total: 0, paid: 0 };
     current.total += Number(purchase.total_amount);
     current.paid += purchasePaidAmount(purchase);
     fabricPurchaseTotals.set(purchase.supplier_id, current);
   });
-  const supplierNameById = new Map(data.brandFabricSuppliers.map((supplier) => [supplier.id, supplier.name]));
-  const supplierRows = [...fabricPurchaseTotals.entries()].map(([supplierId, totals]) =>
-    `<tr><td>${escapeHtml(supplierNameById.get(supplierId) || "مورد غير مسجل")}</td><td>${money(totals.total)}</td><td>${money(totals.paid)}</td><td>${money(totals.total - totals.paid)}</td></tr>`
+  const supplierRows = data.brandFabricSuppliers.map((supplier) => {
+    const totals = fabricPurchaseTotals.get(supplier.id) || { total: 0, paid: 0 };
+    return `<tr><td>${escapeHtml(supplier.name)}</td><td>${money(totals.total)}</td><td>${money(totals.paid)}</td><td>${money(totals.total - totals.paid)}</td></tr>`;
+  }
   );
   const fabricPurchaseRows = data.brandFabricPurchases.map((purchase) => {
     const paid = purchasePaidAmount(purchase);
     const remaining = Math.max(Number(purchase.total_amount) - paid, 0);
     const stockText = `${new Intl.NumberFormat("ar-EG-u-nu-latn", { maximumFractionDigits: 3 }).format(purchase.quantity)} ${escapeHtml(purchase.unit)}${Number(purchase.package_count) > 0 ? ` · ${new Intl.NumberFormat("ar-EG-u-nu-latn", { maximumFractionDigits: 3 }).format(purchase.package_count)} طوب` : ""}`;
     const dueText = purchase.payment_due_date || (purchase.payment_terms === "credit" ? "غير محدد" : "—");
-    return `<tr><td>${formatDateTime(purchase.created_at)}</td><td>${escapeHtml(purchase.supplier_name)}</td><td>${purchase.fabric_type === "rib" ? "ريب" : "قماش"}</td><td>${escapeHtml(purchase.fabric_name)}</td><td>${escapeHtml(purchase.color || "—")}</td><td>${stockText}</td><td>${money(purchase.unit_price)}</td><td>${money(purchase.total_amount)}</td><td>${purchase.payment_terms === "credit" ? "آجل" : "نقدي"}</td><td>${money(paid)}</td><td>${escapeHtml(dueText)}</td><td>${money(remaining)}</td><td>${remaining > 0 ? `<form class="brand-inline-payment-form" data-brand-fabric-payment="${escapeHtml(purchase.id)}"><input name="amount" type="number" min="0.01" max="${remaining.toFixed(2)}" step="0.01" placeholder="قيمة السداد" required><select name="paymentMethod"><option>نقدي</option><option>تحويل بنكي</option><option>تحويل محفظة</option></select><input name="notes" maxlength="500" placeholder="بيان"><button class="row-action" type="submit">تسجيل سداد</button></form>` : '<span class="status">مسدد</span>'}</td></tr>`;
+    const paymentDateForm = `<form class="brand-inline-payment-form" data-brand-fabric-payment="${escapeHtml(purchase.id)}"><input name="amount" type="number" min="0.01" max="${remaining.toFixed(2)}" step="0.01" placeholder="قيمة السداد" required><input name="paidOn" type="date" value="${todayDateString}" aria-label="تاريخ السداد" required><select name="paymentMethod"><option>نقدي</option><option>تحويل بنكي</option><option>تحويل محفظة</option></select><input name="notes" maxlength="500" placeholder="بيان"><button class="row-action" type="submit">تسجيل سداد</button></form>`;
+    return `<tr><td>${formatDateTime(purchase.created_at)}</td><td>${escapeHtml(purchase.supplier_name)}</td><td>${purchase.fabric_type === "rib" ? "ريب" : "قماش"}</td><td>${escapeHtml(purchase.fabric_name)}</td><td>${escapeHtml(purchase.color || "—")}</td><td>${stockText}</td><td>${money(purchase.unit_price)}</td><td>${money(purchase.total_amount)}</td><td>${purchase.payment_terms === "credit" ? "آجل" : "نقدي"}</td><td>${escapeHtml(purchase.first_payment_date || "—")}</td><td>${money(paid)}</td><td>${escapeHtml(dueText)}${purchase.payment_due_in_days ? ` (${purchase.payment_due_in_days} يوم)` : ""}</td><td>${money(remaining)}</td><td>${remaining > 0 ? paymentDateForm : '<span class="status">مسدد</span>'}</td></tr>`;
   });
   const fabricPaymentRows = data.brandFabricPayments.map((payment) => {
     const purchase = data.brandFabricPurchases.find((entry) => entry.id === payment.purchase_id);
-    return `<tr><td>${formatDateTime(payment.created_at)}</td><td>${escapeHtml(purchase?.supplier_name || "مورد غير متاح")}</td><td>${escapeHtml(purchase?.fabric_name || "قماش غير متاح")}</td><td>${money(payment.amount)}</td><td>${escapeHtml(payment.payment_method || "—")}</td><td>${escapeHtml(payment.notes || "—")}</td></tr>`;
+    return `<tr><td>${escapeHtml(payment.paid_on || "—")}</td><td>${escapeHtml(purchase?.supplier_name || "مورد غير متاح")}</td><td>${escapeHtml(purchase?.fabric_name || "قماش غير متاح")}</td><td>${money(payment.amount)}</td><td>${escapeHtml(payment.payment_method || "—")}</td><td>${escapeHtml(payment.notes || "—")}</td></tr>`;
   });
   const renderFabricStockRow = (item) =>
     `<tr><td>${escapeHtml(item.name)}</td><td>${escapeHtml(item.color || "—")}</td><td>${new Intl.NumberFormat("ar-EG-u-nu-latn", { maximumFractionDigits: 3 }).format(item.quantity_available)} ${escapeHtml(item.unit)}</td><td>${Number(item.package_count) > 0 ? new Intl.NumberFormat("ar-EG-u-nu-latn", { maximumFractionDigits: 3 }).format(item.package_count) : "—"}</td><td>${money(item.unit_cost)}</td><td>${money(Number(item.quantity_available) * Number(item.unit_cost))}</td></tr>`;
@@ -5175,49 +5250,55 @@ function brandManufacturingView(data) {
     `<tr><td>${formatDateTime(transfer.created_at)}</td><td>${money(transfer.amount)}</td><td>${escapeHtml(transfer.description || "—")}</td><td>${statusTag(transfer.status === "confirmed" ? "تم التأكيد" : transfer.status === "rejected" ? "مرفوض" : "بانتظار التأكيد")}</td></tr>`
   );
   const sizeRow = `<div class="brand-size-row" data-brand-size-row><input name="sizeName" maxlength="40" placeholder="المقاس مثل M" aria-label="المقاس" required><input name="sizeQuantity" type="number" min="1" step="1" placeholder="العدد" aria-label="عدد المقاس" required><button class="row-action order-delete-action" type="button" data-remove-brand-size>حذف</button></div>`;
-  const brandTabs = [
-    ["models", "الموديلات"],
-    ["cutting", "القصات"],
-    ["tracking", "متابعة الحالات"],
-    ["contractors", "الصباغة والخياطون"],
-    ["fabric-purchases", "شراء القماش"],
-    ["fabric-stock", "مخزن القماش"],
-    ["supplies", "المستلزمات"],
-    ["pricing", "التكلفة والتسعير"],
-    ["liquidity", "السيولة"]
+  const brandNavGroups = [
+    { label: "الإنتاج", links: [["models", "الموديلات"], ["cutting", "القص"], ["tracking", "متابعة الحالات"]] },
+    { label: "قماش", links: [["fabric-purchases", "شراء القماش"], ["fabric-stock", "مخزن القماش"]] },
+    { label: "التشغيل", links: [["printing", "طباعة"], ["eyelet", "عراوي"], ["sewing", "خياطة"], ["embroidery", "تطريز"]] },
+    { label: "مواد وتسعير", links: [["supplies", "المستلزمات"], ["suppliers", "الموردون"], ["pricing", "التكلفة والربحية"], ["liquidity", "السيولة"]] }
   ];
-  const brandMaterialRow = `<div class="brand-material-row" data-brand-material-row><label class="field"><span>المستلزم</span><select name="inventoryItemId"><option value="">بدون مستلزم</option>${materialOptions}</select></label><label class="field"><span>الكمية المستخدمة</span><input name="materialQuantity" type="number" min="0.001" step="0.001"></label><label class="field" data-installation-wrap hidden><span>أجر تركيب العراوي</span><input name="installationCost" type="number" min="0" step="0.01" value="0"></label><button class="row-action order-delete-action" type="button" data-remove-brand-material>حذف</button></div>`;
   const modelPage = `<section class="brand-page" data-brand-page="models">
     ${panel("إضافة موديل جديد للبراند", `<form class="form-grid brand-form" data-brand-model-form>
       <label class="field"><span>اسم الموديل</span><input name="modelName" maxlength="160" required></label>
       <label class="field"><span>كود الموديل</span><input value="يُنشأ آلياً من تسلسل أكواد المصنع" readonly></label>
-      <label class="field"><span>كمية الإنتاج المخططة</span><input name="quantity" type="number" min="1" step="1" required></label>
-      <label class="field"><span>أجر الخياطة التقديري للقطعة</span><input name="sewingWage" type="number" min="0" step="0.01" required></label>
-      <label class="field"><span>سعر البيع للقطعة</span><input name="sellingPrice" type="number" min="0" step="0.01" required></label>
-      <label class="field"><span>قماش الموديل</span><select name="fabricItemId"><option value="">بدون قماش محدد</option>${fabricOptions.join("")}</select></label>
-      <label class="field"><span data-model-fabric-usage-label>وزن / طول القماش للقطعة</span><input name="fabricQuantityPerPiece" type="number" min="0" step="0.0001" placeholder="كجم أو متر للقطعة"></label>
-      <label class="field"><span>نسبة الهادر (%)</span><input name="fabricWastePercent" type="number" min="0" max="100" step="0.01" value="4" required></label>
-      <label class="field"><span>إجمالي القماش بدلاً من الحاسبة (اختياري)</span><input name="fabricTotalQuantity" type="number" min="0" step="0.001" placeholder="حسب الوحدة المختارة"></label>
-      <label class="field"><span>الريب من المخزن (اختياري)</span><select name="ribItemId"><option value="">بدون ريب</option>${ribOptions}</select></label>
-      <label class="field"><span>كمية / وزن الريب للموديل</span><input name="ribQuantity" type="number" min="0" step="0.001" placeholder="حسب وحدة مخزون الريب"></label>
-      <div class="field wide brand-calculation-output" data-brand-fabric-estimate aria-live="polite">اختر القماش وأدخل وزن القطعة أو الكمية الإجمالية لحساب الاستهلاك والتكلفة التقديرية.</div>
-      <div class="field wide"><span>الحبال والمستلزمات والعراوي (اختياري)</span><div class="brand-material-list" data-brand-material-list>${brandMaterialRow}</div><button class="row-action" type="button" data-add-brand-material>＋ إضافة مستلزم</button><small>اختر الحبل أو العراوي من المخزون. سجّل عدد العراوي ككمية، وأجر تركيبها في الحقل المخصص.</small></div>
+      <details class="brand-optional-setup"><summary>إعداد اختياري للقص على تفصيلتين</summary>
+        <label class="brand-component-toggle"><input name="twoComponents" type="checkbox"> هذا الموديل يتكون من تفصيلتين منفصلتين</label>
+        <div class="brand-component-name-fields" data-component-name-fields hidden>
+          <label class="field"><span>اسم التفصيلة الأولى</span><input name="firstComponentName" maxlength="120" value="القطعة الأولى"></label>
+          <label class="field"><span>اسم التفصيلة الثانية</span><input name="secondComponentName" maxlength="120" value="القطعة الثانية"></label>
+        </div>
+      </details>
       <div class="form-actions"><button class="button button-primary" type="submit">حفظ الموديل</button></div>
-    </form>`, "ينشأ كود الموديل تلقائياً من التسلسل الإجباري للمصنع، وتظهر التكلفة التقديرية ضمن سجل التسعير.")}
-    ${panel("سجل الموديلات", table(["الموديل","الكود","الكمية","الحالة","المكلّف الحالي","تاريخ التسجيل"], modelHistoryRows))}
+    </form>`, "يسجل الموديل بالكود والاسم فقط. يمكن إضافة تفصيلتين هنا أو لاحقاً من سجل الموديل.")}
+    ${panel("سجل الموديلات والتفصيلات", table(["الموديل","الكود","التفصيلات","العدد المشترك","الحالة","المكلّف الحالي","إضافة تفصيلة","تاريخ التسجيل"], modelHistoryRows))}
   </section>`;
   const cuttingPage = `<section class="brand-page" data-brand-page="cutting">
-    ${panel("تسجيل قصة قص جديدة", `<form class="form-grid brand-form" data-brand-cutting-form><label class="field"><span>الموديل</span><select name="modelId" required><option value="">اختر موديل البراند</option>${modelOptions}</select></label><label class="field"><span>قماش البراند</span><select name="fabricItemId" required><option value="">اختر خامة قماش مسجلة</option>${fabricOptions.join("")}</select></label><label class="field"><span>عدد القطع المقصوصة</span><input name="quantity" type="number" min="1" step="1" required></label><label class="field"><span data-brand-fabric-unit>كمية القماش المستهلكة</span><input name="fabricQuantity" type="number" min="0.001" step="0.001" required></label><label class="field"><span>اسم القصّاص</span><input name="cutterName" maxlength="120" required></label><div class="field wide"><span>تفصيل الكميات حسب المقاس (يجب أن يساوي مجموعها عدد القص)</span><div class="brand-size-list" data-brand-size-list>${sizeRow}</div><button class="row-action" type="button" data-add-brand-size>＋ إضافة مقاس</button></div><label class="field wide"><span>ملاحظات</span><input name="notes" maxlength="500"></label><div class="form-actions"><button class="button button-primary" type="submit">تسجيل القص وخصم القماش</button></div></form>`, "يسجل كل قص مستقلاً ويخصم القماش فعلياً من مخزن البراند.")}
-    ${panel("سجل القصات والكميات والمقاسات", table(["الموديل","الكمية","المقاسات","نوع القماش","المستهلك","القصّاص","ملاحظات","التاريخ"], cutRows))}
+    ${panel("توجيه التفصيلة للقص", `<form class="form-grid brand-form" data-brand-cutting-form><label class="field"><span>الموديل</span><select name="modelId" required><option value="">اختر موديل البراند</option>${modelOptions}</select></label><label class="field"><span>التفصيلة</span><select name="componentId" required><option value="">اختر الموديل أولاً</option>${componentOptions}</select></label><label class="field"><span>عدد الإنتاج المشترك للموديل</span><input name="productionQuantity" type="number" min="1" max="1000000" step="1" required></label><label class="field"><span>قماش البراند</span><select name="fabricItemId" required><option value="">اختر خامة قماش مسجلة</option>${fabricOptions.join("")}</select></label><label class="field"><span>عدد القطع المقصوصة لهذه التفصيلة</span><input name="quantity" type="number" min="1" step="1" required></label><label class="field"><span data-brand-fabric-unit>كمية القماش المستهلكة</span><input name="fabricQuantity" type="number" min="0.001" step="0.001" required></label><label class="field"><span>اسم القصّاص</span><input name="cutterName" maxlength="120" required></label><div class="field wide"><span>تفصيل الكميات حسب المقاس (يجب أن يساوي مجموعها عدد قص التفصيلة)</span><div class="brand-size-list" data-brand-size-list>${sizeRow}</div><button class="row-action" type="button" data-add-brand-size>＋ إضافة مقاس</button></div><label class="field wide"><span>ملاحظات</span><input name="notes" maxlength="500"></label><div class="form-actions"><button class="button button-primary" type="submit">تسجيل القص وخصم القماش</button></div></form>`, "التفصيلتان تشتركان في العدد الأساسي للموديل، وتُسجل كمية وقماش كل تفصيلة على حدة.")}
+    ${panel("سجل القصات حسب التفصيلة", table(["الموديل","التفصيلة","الكمية","المقاسات","نوع القماش","المستهلك","القصّاص","ملاحظات","التاريخ"], cutRows))}
   </section>`;
   const trackingPage = `<section class="brand-page" data-brand-page="tracking">
     ${panel("حالة ومسار كل موديل", table(["الموديل","الكمية","الحالة الحالية","المكلّف الحالي","تحديث المسار"], statusRows))}
   </section>`;
-  const contractorsPage = `<section class="brand-page" data-brand-page="contractors">
-    ${panel("تكليف صباغة / طباعة / خياطة", `<form class="form-grid brand-form" data-brand-assignment-form><label class="field"><span>الموديل</span><select name="modelId" required><option value="">اختر الموديل</option>${modelOptions}</select></label><label class="field"><span>المرحلة</span><select name="processType"><option value="dyeing">صباغة</option><option value="printing">طباعة</option><option value="sewing">خياطة</option></select></label><label class="field"><span>اسم المكلّف / الجهة</span><input name="contractorName" maxlength="160" required></label><label class="field"><span>الكمية المحولة</span><input name="quantity" type="number" min="1" step="1" required></label><label class="field"><span>إجمالي المستحق (ج.م)</span><input name="totalAmount" type="number" min="0.01" step="0.01" required></label><label class="field wide"><span>ملاحظات</span><input name="notes" maxlength="500"></label><div class="form-actions"><button class="button button-primary" type="submit">تسجيل التكليف</button></div></form>`, "يسجل التكليف والمستحق كاملاً، ثم تُضاف دفعات السداد تدريجياً حتى إغلاق الرصيد.")}
-    ${panel("ملخص مستحقات الصباغين والمطابع والخياطين", table(["نوع الخدمة","اسم المكلّف","إجمالي المستحق","المدفوع","المتبقي"], contractorRows))}
-    ${panel("حركة التكليفات والسداد", table(["الموديل","الخدمة","المكلّف","الكمية","المستحق","المدفوع","المتبقي","السداد والحالة"], assignmentRows))}
-    ${panel("حركة دفعات مقاولي البراند", table(["التاريخ","الموديل","الخدمة","المكلّف","الدفعة","البيان"], workPaymentRows))}
+  const processPage = (processType, processLabel) => `<section class="brand-page" data-brand-page="${processType}">
+    ${panel(`أوامر ${processLabel}`, `<form class="form-grid brand-form" data-brand-assignment-form data-process-type="${processType}"><label class="field"><span>الموديل</span><select name="modelId" required><option value="">اختر الموديل</option>${modelOptions}</select></label><label class="field"><span>اسم الجهة / المكلّف</span><input name="contractorName" maxlength="160" required></label><label class="field"><span>الكمية المسندة</span><input name="quantity" type="number" min="1" step="1" required></label><label class="field"><span>إجمالي المستحق (ج.م)</span><input name="totalAmount" type="number" min="0.01" step="0.01" required></label><label class="field wide"><span>ملاحظات</span><input name="notes" maxlength="500"></label><div class="form-actions"><button class="button button-primary" type="submit">تسجيل أمر ${processLabel}</button></div></form>`, "يسجل المستحق على الموديل مع متابعة المدفوع والمتبقي.")}
+    ${panel(`حسابات ${processLabel}`, table(["الجهة","إجمالي المستحق","المدفوع","المتبقي"], contractorRowsForProcess(processType)))}
+    ${panel(`الأوامر والسداد - ${processLabel}`, table(["الموديل","المكلّف","الكمية","المستحق","المدفوع","المتبقي","الحالة والسداد"], assignmentRows.filter((_, index) => data.brandWorkAssignments[index]?.process_type === processType)))}
+    ${panel(`حركة دفعات ${processLabel}`, table(["التاريخ","الموديل","المكلّف","الدفعة","البيان"], workPaymentRowsForProcess(processType)))}
+  </section>`;
+  const printingPage = processPage("printing", "الطباعة");
+  const sewingPage = processPage("sewing", "الخياطة");
+  const embroideryPage = processPage("embroidery", "التطريز");
+  const materialConsumptionForm = (category, options) =>
+    `<form class="form-grid brand-form" data-brand-model-material-form data-material-category="${category}"><label class="field"><span>الموديل</span><select name="modelId" required><option value="">اختر موديل البراند</option>${modelOptions}</select></label><label class="field"><span>الصنف</span><select name="inventoryItemId" required><option value="">اختر من المخزون</option>${options}</select></label><label class="field"><span>الكمية على الموديل</span><input name="quantity" type="number" min="0.001" step="0.001" required></label>${category === "eyelet" ? '<label class="field"><span>أجر تركيب العراوي (ج.م)</span><input name="installationCost" type="number" min="0" step="0.01" value="0" required></label>' : ""}<label class="field wide"><span>ملاحظات</span><input name="notes" maxlength="500"></label><div class="form-actions"><button class="button button-primary" type="submit">تسجيل الاستهلاك على الموديل</button></div></form>`;
+  const eyeletPage = `<section class="brand-page" data-brand-page="eyelet">
+    ${panel("استلام مخزون العراوي", `<form class="form-grid brand-form" data-brand-inventory-form><label class="field wide"><span>عروة مسجلة (اختياري)</span><select name="inventoryItemId"><option value="">صنف جديد</option>${eyeletOptions}</select></label><label class="field"><span>اسم / نوع العروة</span><input name="name" maxlength="160" required></label><input name="category" type="hidden" value="eyelet"><label class="field"><span>وحدة القياس</span><input name="unit" maxlength="40" placeholder="قطعة" required></label><label class="field"><span>الكمية المستلمة</span><input name="quantity" type="number" min="0.001" step="0.001" required></label><label class="field"><span>السعر الإجمالي</span><input name="totalCost" type="number" min="0" step="0.01" required></label><label class="field"><span>تكلفة الوحدة</span><input name="unitCost" type="number" readonly></label><label class="field wide"><span>ملاحظات</span><input name="notes" maxlength="500"></label><div class="form-actions"><button class="button button-primary" type="submit">استلام العراوي</button></div></form>`, "يُسجل رصيد العراوي وتكلفة الوحدة في مخزون البراند.")}
+    ${panel("استهلاك العراوي وتركيبها على موديل", materialConsumptionForm("eyelet", eyeletOptions))}
+    ${panel("مخزون العراوي", table(["الصنف","الرصيد","تكلفة الوحدة","قيمة الرصيد"], eyeletItems.map((item) => `<tr><td>${escapeHtml(item.name)}</td><td>${new Intl.NumberFormat("ar-EG-u-nu-latn", { maximumFractionDigits: 3 }).format(item.quantity_available)} ${escapeHtml(item.unit)}</td><td>${money(item.unit_cost)}</td><td>${money(Number(item.quantity_available) * Number(item.unit_cost))}</td></tr>`)))}
+    ${panel("أوامر تركيب العراوي ومستحقاتها", table(["الموديل","المكلّف","الكمية","المستحق","المدفوع","المتبقي","الحالة والسداد"], assignmentRows.filter((_, index) => data.brandWorkAssignments[index]?.process_type === "eyelet")))}
+    ${panel("إضافة أمر تركيب", `<form class="form-grid brand-form" data-brand-assignment-form data-process-type="eyelet"><label class="field"><span>الموديل</span><select name="modelId" required><option value="">اختر موديل البراند</option>${modelOptions}</select></label><label class="field"><span>اسم المكلّف</span><input name="contractorName" maxlength="160" required></label><label class="field"><span>الكمية</span><input name="quantity" type="number" min="1" step="1" required></label><label class="field"><span>إجمالي المستحق</span><input name="totalAmount" type="number" min="0.01" step="0.01" required></label><label class="field wide"><span>ملاحظات</span><input name="notes" maxlength="500"></label><div class="form-actions"><button class="button button-primary" type="submit">تسجيل أمر العراوي</button></div></form>`, "يمكن تسجيل أجر التركيب منفصلاً عن تكلفة العراوي المخزنية.")}
+  </section>`;
+  const suppliersPage = `<section class="brand-page" data-brand-page="suppliers">
+    ${panel("إضافة مورد قماش أو ريب", `<form class="form-grid brand-form" data-brand-supplier-form><label class="field"><span>اسم المورد</span><input name="supplierName" maxlength="160" required></label><div class="form-actions"><button class="button button-primary" type="submit">حفظ المورد</button></div></form>`, "يمكن اختيار المورد المحفوظ عند تسجيل الفاتورة أو إضافة مورد جديد مباشرة من نموذج الفاتورة.")}
+    ${panel("سجل الموردين والأرصدة", table(["المورد","إجمالي الفواتير","المدفوع","المتبقي"], supplierRows))}
   </section>`;
   const fabricPurchasePage = `<section class="brand-page" data-brand-page="fabric-purchases">
     ${panel("تسجيل فاتورة قماش أو ريب", `<form class="form-grid brand-form" data-brand-fabric-purchase>
@@ -5225,31 +5306,33 @@ function brandManufacturingView(data) {
       <label class="field"><span>نوع الصنف</span><select name="fabricType"><option value="fabric">قماش</option><option value="rib">ريب</option></select></label>
       <label class="field"><span>اسم / نوع الصنف</span><input name="fabricName" maxlength="160" required></label>
       <label class="field"><span>اللون</span><input name="color" maxlength="80" placeholder="اختياري"></label>
-      <label class="field"><span>المورد</span><input name="supplierName" maxlength="160" required></label>
+      <label class="field"><span>المورد</span><select name="supplierSelect" required><option value="">اختر مورداً مسجلاً</option>${data.brandFabricSuppliers.map((supplier) => `<option value="${escapeHtml(supplier.name)}">${escapeHtml(supplier.name)}</option>`).join("")}<option value="__new__">إضافة مورد جديد</option></select></label>
+      <label class="field" data-new-supplier-field hidden><span>اسم المورد الجديد</span><input name="newSupplierName" maxlength="160"></label>
       <label class="field"><span>وحدة الكمية</span><input name="unit" list="brand-fabric-units" maxlength="40" value="كجم" required><datalist id="brand-fabric-units"><option value="كجم"><option value="متر"><option value="طوب"><option value="وحدة"></datalist></label>
       <label class="field"><span>الكمية حسب الوحدة</span><input name="quantity" type="number" min="0.001" step="0.001" required></label>
       <label class="field"><span>عدد الأتواب (اختياري)</span><input name="packageCount" type="number" min="0" step="0.001" placeholder="يمكن إدخاله مع الكيلو أو المتر"></label>
       <label class="field"><span>سعر الوحدة</span><input name="unitPrice" type="number" min="0.0001" step="0.0001" required></label>
       <label class="field"><span>إجمالي الفاتورة</span><input name="invoiceTotal" type="number" readonly></label>
       <label class="field"><span>طريقة الشراء</span><select name="paymentTerms"><option value="cash">نقدي / كاش</option><option value="credit">آجل</option></select></label>
-      <label class="field" data-fabric-due-field hidden><span>تاريخ الدفعة القادمة</span><input name="paymentDueDate" type="date"></label>
+      <label class="field"><span>تاريخ الدفعة الأولى</span><input name="firstPaymentDate" type="date" value="${todayDateString}" required></label>
       <label class="field"><span>المدفوع الآن</span><input name="paidAmount" type="number" min="0" step="0.01" value="0" required></label>
+      <div class="field wide" data-fabric-due-field hidden><label class="field"><span>موعد الدفعة القادمة</span><select name="paymentDueMode"><option value="date">تاريخ محدد</option><option value="days">بعد عدد أيام</option></select></label><div class="brand-due-inputs"><label class="field" data-due-date-field><span>تاريخ الاستحقاق</span><input name="paymentDueDate" type="date"></label><label class="field" data-due-days-field hidden><span>عدد الأيام من الدفعة الأولى</span><input name="paymentDueDays" type="number" min="1" max="3650" step="1"></label></div></div>
       <label class="field wide"><span>ملاحظات / رقم الفاتورة</span><input name="notes" maxlength="500"></label>
       <div class="form-actions"><button class="button button-primary" type="submit">تسجيل الفاتورة وتحديث المخزن</button></div>
-    </form>`, "تسجل الفاتورة على حساب المورد؛ النقدي يسدد كاملاً، والآجل يحفظ الرصيد وتاريخ الاستحقاق.")}
-    ${panel("ملخص حسابات الموردين", table(["المورد","إجمالي الفواتير","المدفوع","المتبقي للمورد"], supplierRows))}
-    ${panel("فواتير القماش والريب والسداد", table(["التاريخ","المورد","النوع","الصنف","اللون","الكمية","سعر الوحدة","الإجمالي","الشروط","المدفوع","استحقاق الدفعة","المتبقي","تسجيل سداد"], fabricPurchaseRows))}
+    </form>`, "تسجل المورد وشروط الدفع وتاريخ الدفعة الأولى؛ ويمكن تحديد الاستحقاق بتاريخ ثابت أو بعد عدد أيام.")}
+    ${panel("فواتير القماش والريب والسداد", table(["التاريخ","المورد","النوع","الصنف","اللون","الكمية","سعر الوحدة","الإجمالي","الشروط","تاريخ الدفعة الأولى","المدفوع","الاستحقاق القادم","المتبقي","تسجيل سداد"], fabricPurchaseRows))}
     ${panel("حركة سداد الموردين", table(["التاريخ","المورد","القماش / الريب","الدفعة","طريقة الدفع","البيان"], fabricPaymentRows))}
   </section>`;
   const fabricStockPage = `<section class="brand-page" data-brand-page="fabric-stock">
     ${panel("مخزن القماش", table(["الصنف","اللون","الرصيد","عدد الأتواب","متوسط سعر الوحدة","قيمة المخزون"], fabricStockRows))}
     ${panel("مخزن الريب", table(["الصنف","اللون","الرصيد","عدد الأتواب","متوسط سعر الوحدة","قيمة المخزون"], ribStockRows))}
+    ${panel("تسجيل استهلاك الريب على موديل", materialConsumptionForm("rib", ribOptions))}
   </section>`;
   const suppliesPage = `<section class="brand-page" data-brand-page="supplies">
-    ${panel("شراء الحبال والمستلزمات والعراوي", `<form class="form-grid brand-form" data-brand-inventory-form>
+    ${panel("شراء الإكسسوارات والقطع التكميلية", `<form class="form-grid brand-form" data-brand-inventory-form>
       <label class="field wide"><span>صنف موجود (اختياري)</span><select name="inventoryItemId"><option value="">صنف جديد</option>${supplyOptions}</select></label>
-      <label class="field"><span>اسم المستلزم</span><input name="name" maxlength="160" required></label>
-      <label class="field"><span>النوع</span><select name="category"><option value="accessory">إكسسوارات / حبال</option><option value="eyelet">عراوي</option><option value="printing">طباعة</option><option value="embroidery">تطريز</option><option value="other">أخرى</option></select></label>
+      <label class="field"><span>اسم الإكسسوار</span><input name="name" maxlength="160" required></label>
+      <label class="field"><span>النوع</span><select name="category"><option value="accessory">إكسسوارات / حبال</option><option value="other">أخرى</option></select></label>
       <label class="field"><span>وحدة القياس</span><input name="unit" maxlength="40" placeholder="قطعة / متر / كجم" required></label>
       <label class="field"><span>الكمية المستلمة</span><input name="quantity" type="number" min="0.001" step="0.001" required></label>
       <label class="field"><span>السعر الإجمالي للشراء</span><input name="totalCost" type="number" min="0" step="0.01" required></label>
@@ -5257,11 +5340,14 @@ function brandManufacturingView(data) {
       <label class="field wide"><span>ملاحظات</span><input name="notes" maxlength="500"></label>
       <div class="form-actions"><button class="button button-primary" type="submit">استلام وحساب تكلفة الوحدة</button></div>
     </form>`, "تحسب تكلفة وحدة الحبل أو العروة آلياً من إجمالي السعر والكمية، وتخصم قيمة الشراء من السيولة.")}
+    ${panel("تسجيل استخدام الإكسسوار على موديل", materialConsumptionForm("accessory", allMaterialOptions))}
     ${panel("مخزن المستلزمات", table(["الصنف","النوع","الرصيد","تكلفة الوحدة","قيمة الرصيد"], supplyRows))}
     ${panel("حركة استلام واستهلاك المستلزمات", table(["التاريخ","الصنف","الحركة","الموديل / البيان","الكمية","تكلفة الوحدة"], inventoryTransactionRows.filter((_, index) => data.brandInventoryTransactions[index] && data.brandInventoryItems.find((item) => item.id === data.brandInventoryTransactions[index].inventory_item_id)?.category !== "fabric")))}
   </section>`;
   const pricingPage = `<section class="brand-page" data-brand-page="pricing">
-    ${panel("حاسبة التكلفة والتسعير", table(["الموديل","الكمية","الحالة","المكلّف الحالي","مستلزمات","تكلفة القماش","تكلفة الريب","تكلفة المستلزمات","العراوي والتركيب","تكلفة التشغيل والخياطة","مصروفات إضافية","تكلفة القطعة","سعر البيع","ربح القطعة","هامش الربح","إجمالي الربح المتوقع"], modelRows), "تحتسب التكلفة من وزن القماش ونسبة الهادر أو القص الفعلي، والريب والحبال والعراوي والتركيب والطباعة والخياطة.")}
+    ${panel("ملخص الربح والخسارة للبراند", `<div class="brand-profit-summary">${profitStatus}<span>قيمة البيع المتوقعة للموديلات المسعرة: <strong>${money(brandTotalRevenue)}</strong></span><span>التكلفة المسجلة لجميع الموديلات: <strong>${money(brandTotalCost)}</strong></span></div><div class="brand-chart-content">${chartBar("قيمة البيع المتوقعة", brandTotalRevenue, brandChartMax, "revenue")}${chartBar("التكلفة الكلية", brandTotalCost, brandChartMax, "cost")}${brandCostBreakdown.map(([label, amount]) => chartBar(label, amount, brandChartMax)).join("")}</div>`, "يعتمد الربح والخسارة على الكمية المشتركة للموديل وسعر البيع، وتوزع التكلفة على بنود التشغيل.")}
+    ${panel("تكلفة وربحية كل موديل", table(["الموديل","التفصيلات","الكمية","القماش والريب","الإكسسوارات","الطباعة","العراوي","الخياطة","التطريز","تكاليف أخرى","إجمالي التكلفة","تكلفة القطعة","سعر البيع","النتيجة","تحديث سعر البيع وأجر الخياطة"], modelRows))}
+    ${panel("الرسم البياني لكل موديل", modelProfitCharts.length ? `<div class="brand-model-charts">${modelProfitCharts}</div>` : '<div class="empty-state">سجّل موديلات لعرض تحليل التكلفة والربحية.</div>')}
   </section>`;
   const liquidityPage = `<section class="brand-page" data-brand-page="liquidity">
     ${panel("رأس المال والمصروفات المباشرة", `<form class="form-grid brand-form" data-brand-cash-form><label class="field"><span>نوع الحركة</span><select name="entryType"><option value="opening_capital">إضافة رأس مال افتتاحي</option><option value="operating_expense">مصروف فوري</option></select></label><label class="field"><span>التصنيف</span><input name="category" maxlength="120" placeholder="تشغيل / طباعة / مصروف آخر" required></label><label class="field"><span>القيمة (ج.م)</span><input name="amount" type="number" min="0.01" step="0.01" required></label><label class="field"><span>الموديل المرتبط (اختياري)</span><select name="modelId"><option value="">بدون موديل محدد</option>${modelOptions}</select></label><label class="field wide"><span>البيان</span><input name="description" maxlength="500" required></label><div class="form-actions"><button class="button button-primary" type="submit">تسجيل الحركة</button></div></form>`, "تسجل المصروفات الأخرى وتخصم فوراً؛ وتُحجز الدفعات المعلقة للخياطة حتى تأكيدها.")}
@@ -5271,9 +5357,9 @@ function brandManufacturingView(data) {
   </section>`;
   return `<section id="brand-manufacturing" class="dashboard-section brand-manufacturing">
     <header class="brand-app-header"><div class="brand-app-identity"><img src="../assets/al-motamayez-logo.png" alt="AL-MOTAMAYEZ"><div><strong>براند المتميز</strong><small>التصنيع الداخلي · مساحة مستقلة</small></div></div><div class="brand-app-summary"><span>الرصيد <strong>${money(cashBalance)}</strong></span><span>المتاح <strong>${money(availableBalance)}</strong></span><span>قيمة المخزون <strong>${money(inventoryValue)}</strong></span></div><a class="button button-secondary brand-return-button" href="#dashboard" data-return-factory-dashboard>↩ العودة إلى التشغيل</a></header>
-    ${dueFabricAlerts ? `<div class="brand-payment-alerts" role="status">${dueFabricAlerts}</div>` : ""}
-    <div class="brand-app-layout"><nav class="brand-subnav" aria-label="أقسام براند المتميز">${brandTabs.map(([key, label]) => `<a href="#brand-manufacturing/${key}" data-brand-tab="${key}"${activeBrandTab === key ? ' aria-current="page"' : ""}>${label}</a>`).join("")}</nav>
-    <div class="brand-app-content">${modelPage}${cuttingPage}${trackingPage}${contractorsPage}${fabricPurchasePage}${fabricStockPage}${suppliesPage}${pricingPage}${liquidityPage}</div></div>
+    ${dueFabricAlerts.length ? `<div class="brand-payment-alerts" role="status">${dueFabricAlerts}</div>` : ""}
+    <div class="brand-app-layout"><nav class="brand-subnav" aria-label="أقسام براند المتميز">${brandNavGroups.map((group) => `<div class="brand-nav-group"><span>${escapeHtml(group.label)}</span>${group.links.map(([key, label]) => `<a href="#brand-manufacturing/${key}" data-brand-tab="${key}"${activeBrandTab === key ? ' aria-current="page"' : ""}>${escapeHtml(label)}</a>`).join("")}</div>`).join("")}</nav>
+    <div class="brand-app-content">${modelPage}${cuttingPage}${trackingPage}${printingPage}${eyeletPage}${sewingPage}${embroideryPage}${fabricPurchasePage}${fabricStockPage}${suppliesPage}${suppliersPage}${pricingPage}${liquidityPage}</div></div>
   </section>`;
 }
 
@@ -9364,7 +9450,7 @@ function activateDashboardView(viewId, updateHash = true) {
   const brandRoute = /^brand-manufacturing(?:\/([a-z-]+))?$/.exec(viewId);
   if (brandRoute) {
     if (brandRoute[1]) activeBrandTab = brandRoute[1];
-    if (!["models", "cutting", "tracking", "contractors", "fabric-purchases", "fabric-stock", "supplies", "pricing", "liquidity"].includes(activeBrandTab)) {
+    if (!["models", "cutting", "tracking", "printing", "eyelet", "sewing", "embroidery", "fabric-purchases", "fabric-stock", "supplies", "suppliers", "pricing", "liquidity"].includes(activeBrandTab)) {
       activeBrandTab = "models";
     }
     viewId = "brand-manufacturing";
@@ -9667,6 +9753,7 @@ function subscribeToFactoryUpdates(session) {
       .on("postgres_changes", { event: "*", schema: "public", table: "factory_clients" }, (payload) => scheduleRealtimeRefresh(session, "ملفات العملاء", payload))
       .on("postgres_changes", { event: "*", schema: "public", table: "factory_client_model_requests" }, (payload) => scheduleRealtimeRefresh(session, "طلبات قصص العملاء", payload))
       .on("postgres_changes", { event: "*", schema: "public", table: "factory_brand_models" }, (payload) => scheduleRealtimeRefresh(session, "موديلات البراند", payload))
+      .on("postgres_changes", { event: "*", schema: "public", table: "factory_brand_model_components" }, (payload) => scheduleRealtimeRefresh(session, "تفصيلات موديلات البراند", payload))
       .on("postgres_changes", { event: "*", schema: "public", table: "factory_brand_inventory_items" }, (payload) => scheduleRealtimeRefresh(session, "مخزون البراند", payload))
       .on("postgres_changes", { event: "*", schema: "public", table: "factory_brand_model_materials" }, (payload) => scheduleRealtimeRefresh(session, "تكلفة موديلات البراند", payload))
       .on("postgres_changes", { event: "*", schema: "public", table: "factory_brand_cash_transactions" }, (payload) => scheduleRealtimeRefresh(session, "سيولة البراند", payload))
@@ -12887,102 +12974,131 @@ function bindBrandManufacturingActions(session) {
       }
     });
   });
+  document.querySelectorAll("[data-brand-supplier-form]").forEach((form) => form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const submit = form.querySelector('[type="submit"]');
+    submit.disabled = true;
+    try {
+      const { error } = await supabaseClient.rpc("admin_create_factory_brand_fabric_supplier", {
+        requested_name: String(form.elements.supplierName.value).trim()
+      });
+      if (error?.code === "PGRST202") throw new Error("إجراء إدارة موردي البراند غير موجود. شغّل أحدث نسخة من supabase/schema.sql.");
+      if (error) throw error;
+      await refreshDashboard(session);
+      window.factoryUI.toast("تم حفظ المورد وتحديث قائمة موردي القماش والريب.");
+    } catch (error) {
+      if (submit.isConnected) submit.disabled = false;
+      reportDashboardFailure(session, "تعذر حفظ المورد", error);
+    }
+  }));
+  document.querySelectorAll("[data-brand-model-material-form]").forEach((form) => form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const submit = form.querySelector('[type="submit"]');
+    submit.disabled = true;
+    try {
+      const selectedItem = form.elements.inventoryItemId.selectedOptions[0];
+      const requestedCategory = ["eyelet", "rib"].includes(form.dataset.materialCategory)
+        ? form.dataset.materialCategory
+        : selectedItem?.dataset.category;
+      if (!requestedCategory) throw new Error("اختر صنفاً صالحاً من مخزون البراند.");
+      const { error } = await supabaseClient.rpc("admin_consume_factory_brand_model_material", {
+        requested_model_id: form.elements.modelId.value,
+        requested_inventory_item_id: form.elements.inventoryItemId.value,
+        requested_category: requestedCategory,
+        requested_quantity: Number(form.elements.quantity.value),
+        requested_installation_cost: form.elements.installationCost ? Number(form.elements.installationCost.value) : 0,
+        requested_notes: String(form.elements.notes.value).trim()
+      });
+      if (error?.code === "PGRST202") throw new Error("إجراء استهلاك مستلزمات موديل البراند غير موجود. شغّل أحدث نسخة من supabase/schema.sql.");
+      if (error) throw error;
+      await refreshDashboard(session);
+      window.factoryUI.toast("تم خصم الكمية من المخزون وتسجيل تكلفتها على الموديل.");
+    } catch (error) {
+      if (submit.isConnected) submit.disabled = false;
+      reportDashboardFailure(session, "تعذر تسجيل استهلاك مستلزم الموديل", error);
+    }
+  }));
   document.querySelectorAll("[data-brand-model-form]").forEach((form) => {
-    const materialList = form.querySelector("[data-brand-material-list]");
-    const updateMaterialRow = (row) => {
-      const select = row.querySelector('[name="inventoryItemId"]');
-      const installationWrap = row.querySelector("[data-installation-wrap]");
-      const isEyelet = select.selectedOptions[0]?.dataset.category === "eyelet";
-      installationWrap.hidden = !isEyelet;
-      if (!isEyelet) row.querySelector('[name="installationCost"]').value = "0";
-    };
-    materialList.querySelectorAll("[data-brand-material-row]").forEach(updateMaterialRow);
-    materialList.addEventListener("change", (event) => {
-      if (event.target.matches('[name="inventoryItemId"]')) updateMaterialRow(event.target.closest("[data-brand-material-row]"));
+    const componentsToggle = form.elements.twoComponents;
+    const componentNameFields = form.querySelector("[data-component-name-fields]");
+    componentsToggle.addEventListener("change", () => {
+      componentNameFields.hidden = !componentsToggle.checked;
     });
-
-    const updateFabricEstimate = () => {
-      const option = form.elements.fabricItemId.selectedOptions[0];
-      const itemSelected = Boolean(option?.value);
-      const unit = option?.dataset.unit || "وحدة";
-      form.querySelector("[data-model-fabric-usage-label]").textContent = `وزن / طول القماش للقطعة (${unit})`;
-      const productionQuantity = Number(form.elements.quantity.value) || 0;
-      const quantityPerPiece = Number(form.elements.fabricQuantityPerPiece.value) || 0;
-      const wastePercent = Number(form.elements.fabricWastePercent.value) || 0;
-      const enteredTotal = Number(form.elements.fabricTotalQuantity.value) || 0;
-      const plannedQuantity = enteredTotal > 0
-        ? enteredTotal
-        : productionQuantity * quantityPerPiece * (1 + wastePercent / 100);
-      const unitCost = Number(option?.dataset.cost) || 0;
-      form.querySelector("[data-brand-fabric-estimate]").textContent = itemSelected && plannedQuantity > 0
-        ? `الاستهلاك التقديري: ${new Intl.NumberFormat("ar-EG-u-nu-latn", { maximumFractionDigits: 3 }).format(plannedQuantity)} ${unit} · التكلفة التقديرية: ${money(plannedQuantity * unitCost)}`
-        : "اختر القماش وأدخل وزن القطعة أو الكمية الإجمالية لحساب الاستهلاك والتكلفة التقديرية.";
-    };
-    ["fabricItemId", "quantity", "fabricQuantityPerPiece", "fabricWastePercent", "fabricTotalQuantity"].forEach((name) => {
-      form.elements[name].addEventListener("input", updateFabricEstimate);
-      form.elements[name].addEventListener("change", updateFabricEstimate);
-    });
-    updateFabricEstimate();
-
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
-      const materials = [...materialList.querySelectorAll("[data-brand-material-row]")].map((row) => ({
-        inventoryItemId: row.querySelector('[name="inventoryItemId"]').value,
-        quantity: Number(row.querySelector('[name="materialQuantity"]').value),
-        installationCost: Number(row.querySelector('[name="installationCost"]').value) || 0,
-        category: row.querySelector('[name="inventoryItemId"]').selectedOptions[0]?.dataset.category
-      })).filter((material) => material.inventoryItemId || material.quantity || material.installationCost);
-      if (materials.some((material) => !material.inventoryItemId
-        || !Number.isFinite(material.quantity) || material.quantity <= 0
-        || !Number.isFinite(material.installationCost) || material.installationCost < 0
-        || (material.installationCost > 0 && material.category !== "eyelet"))) {
-        window.factoryUI.toast("تحقق من اختيار المستلزم والكمية، وأدخل أجر التركيب للعراوي فقط.", "error");
+      const components = componentsToggle.checked
+        ? [String(form.elements.firstComponentName.value).trim(), String(form.elements.secondComponentName.value).trim()]
+        : ["الموديل"];
+      if (components.some((name) => !name || name.length > 120)
+        || new Set(components.map((name) => name.toLocaleLowerCase())).size !== components.length) {
+        window.factoryUI.toast("أدخل اسمين مختلفين وصالحين للتفصيلتين.", "error");
         return;
       }
-
-      const fabricItemId = form.elements.fabricItemId.value;
-      const fabricPerPiece = Number(form.elements.fabricQuantityPerPiece.value) || 0;
-      const fabricWaste = Number(form.elements.fabricWastePercent.value);
-      const fabricTotal = Number(form.elements.fabricTotalQuantity.value) || 0;
-      if ((fabricItemId && fabricPerPiece <= 0 && fabricTotal <= 0)
-        || (!fabricItemId && (fabricPerPiece > 0 || fabricTotal > 0))) {
-        window.factoryUI.toast("اختر قماشاً وأدخل استهلاك القطعة أو إجمالي الكمية، أو اترك حقول القماش فارغة.", "error");
-        return;
-      }
-
-      const ribItemId = form.elements.ribItemId.value;
-      const ribQuantity = Number(form.elements.ribQuantity.value) || 0;
-      if ((ribItemId && ribQuantity <= 0) || (!ribItemId && ribQuantity > 0)) {
-        window.factoryUI.toast("اختر صنف الريب وأدخل كميته للموديل، أو اتركهما فارغين.", "error");
-        return;
-      }
-      if (ribItemId) materials.push({ inventoryItemId: ribItemId, quantity: ribQuantity, installationCost: 0 });
 
       const submit = form.querySelector('[type="submit"]');
       submit.disabled = true;
       try {
-        const { error } = await supabaseClient.rpc("admin_record_factory_brand_model", {
+        const { error } = await supabaseClient.rpc("admin_quick_create_factory_brand_model", {
           requested_model_name: String(form.elements.modelName.value).trim(),
-          requested_production_quantity: Number(form.elements.quantity.value),
-          requested_sewing_wage_per_piece: Number(form.elements.sewingWage.value),
-          requested_selling_price_per_piece: Number(form.elements.sellingPrice.value),
-          requested_materials: materials,
-          requested_fabric_item_id: fabricItemId || null,
-          requested_fabric_quantity_per_piece: fabricPerPiece,
-          requested_fabric_waste_percent: fabricWaste,
-          requested_fabric_total_quantity: fabricTotal
+          requested_components: components
         });
-        if (error?.code === "PGRST202") throw new Error("إجراء تسجيل موديل البراند غير موجود. شغّل أحدث نسخة من supabase/schema.sql.");
+        if (error?.code === "PGRST202") throw new Error("إجراء التسجيل السريع لموديل البراند غير موجود. شغّل أحدث نسخة من supabase/schema.sql.");
         if (error) throw error;
         await refreshDashboard(session);
-        window.factoryUI.toast("تم تسجيل الموديل بكود المصنع واحتساب القماش والريب والمستلزمات.");
+        window.factoryUI.toast("تم إنشاء الموديل بالكود المتسلسل والتفصيلات المحددة.");
       } catch (error) {
         if (submit.isConnected) submit.disabled = false;
         reportDashboardFailure(session, "تعذر حفظ موديل البراند", error);
       }
     });
   });
+  document.querySelectorAll("[data-brand-add-component]").forEach((form) => form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const submit = form.querySelector('[type="submit"]');
+    submit.disabled = true;
+    try {
+      const { error } = await supabaseClient.rpc("admin_add_factory_brand_model_component", {
+        requested_model_id: form.dataset.brandAddComponent,
+        requested_component_name: String(form.elements.componentName.value).trim()
+      });
+      if (error?.code === "PGRST202") throw new Error("إجراء إضافة التفصيلة غير موجود. شغّل أحدث نسخة من supabase/schema.sql.");
+      if (error) throw error;
+      await refreshDashboard(session);
+      window.factoryUI.toast("تمت إضافة التفصيلة للموديل، ويمكن الآن توجيهها للقص.");
+    } catch (error) {
+      if (submit.isConnected) submit.disabled = false;
+      reportDashboardFailure(session, "تعذر إضافة تفصيلة الموديل", error);
+    }
+  }));
+  document.querySelectorAll("[data-brand-model-pricing]").forEach((form) => form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const submit = form.querySelector('[type="submit"]');
+    submit.disabled = true;
+    try {
+      const { error } = await supabaseClient.rpc("admin_update_factory_brand_model_pricing", {
+        requested_model_id: form.dataset.brandModelPricing,
+        requested_selling_price_per_piece: Number(form.elements.sellingPrice.value),
+        requested_sewing_wage_per_piece: Number(form.elements.sewingWage.value)
+      });
+      if (error?.code === "PGRST202") throw new Error("إجراء حفظ تسعير الموديل غير موجود. شغّل أحدث نسخة من supabase/schema.sql.");
+      if (error) throw error;
+      await refreshDashboard(session);
+      window.factoryUI.toast("تم حفظ سعر البيع وأجر الخياطة للموديل.");
+    } catch (error) {
+      if (submit.isConnected) submit.disabled = false;
+      reportDashboardFailure(session, "تعذر حفظ تسعير الموديل", error);
+    }
+  }));
   document.querySelectorAll("[data-brand-cutting-form]").forEach((form) => {
+    const componentSelect = form.elements.componentId;
+    form.elements.modelId.addEventListener("change", () => {
+      const selectedModel = form.elements.modelId.selectedOptions[0];
+      const modelId = selectedModel?.value;
+      const options = [...componentSelect.options].filter((option) => option.dataset.modelId === modelId);
+      componentSelect.innerHTML = '<option value="">اختر التفصيلة</option>';
+      options.forEach((option) => componentSelect.add(option.cloneNode(true)));
+      form.elements.productionQuantity.value = selectedModel?.dataset.productionQuantity || "";
+    });
     form.querySelectorAll("[data-add-brand-size]").forEach((button) => button.addEventListener("click", () => {
       form.querySelector("[data-brand-size-list]").insertAdjacentHTML("beforeend", `<div class="brand-size-row" data-brand-size-row><input name="sizeName" maxlength="40" placeholder="المقاس مثل M" aria-label="المقاس" required><input name="sizeQuantity" type="number" min="1" step="1" placeholder="العدد" aria-label="عدد المقاس" required><button class="row-action order-delete-action" type="button" data-remove-brand-size>حذف</button></div>`);
     }));
@@ -13012,11 +13128,14 @@ function bindBrandManufacturingActions(session) {
       const sizeBreakdown = Object.fromEntries(sizeRows.map((entry) => [entry.size, entry.quantity]));
       const sizeTotal = sizeRows.reduce((sum, entry) => sum + entry.quantity, 0);
       const cutQuantity = Number(form.elements.quantity.value);
+      const targetQuantity = Number(form.elements.productionQuantity.value);
       if (!sizeRows.length
         || sizeRows.some((entry) => !entry.size || !Number.isSafeInteger(entry.quantity) || entry.quantity < 1)
         || new Set(sizeRows.map((entry) => entry.size)).size !== sizeRows.length
-        || sizeTotal !== cutQuantity) {
-        window.factoryUI.toast("أدخل مقاسات غير مكررة، وتأكد أن مجموع أعدادها يساوي كمية القص.", "error");
+        || sizeTotal !== cutQuantity
+        || !Number.isSafeInteger(targetQuantity)
+        || targetQuantity < cutQuantity) {
+        window.factoryUI.toast("تحقق من المقاسات والكمية المقصوصة والعدد المشترك المستهدف للموديل.", "error");
         return;
       }
       const submit = form.querySelector('[type="submit"]');
@@ -13029,7 +13148,9 @@ function bindBrandManufacturingActions(session) {
           requested_size_breakdown: sizeBreakdown,
           requested_fabric_quantity: Number(form.elements.fabricQuantity.value),
           requested_cutter_name: String(form.elements.cutterName.value).trim(),
-          requested_notes: String(form.elements.notes.value).trim()
+          requested_notes: String(form.elements.notes.value).trim(),
+          requested_component_id: form.elements.componentId.value,
+          requested_production_quantity: targetQuantity
         });
         if (error?.code === "PGRST202") throw new Error("إجراء تسجيل قصة قص البراند غير موجود. شغّل أحدث نسخة من supabase/schema.sql.");
         if (error) throw error;
@@ -13068,13 +13189,13 @@ function bindBrandManufacturingActions(session) {
     try {
       const { error } = await supabaseClient.rpc("admin_record_factory_brand_work_assignment", {
         requested_model_id: form.elements.modelId.value,
-        requested_process_type: form.elements.processType.value,
+        requested_process_type: form.dataset.processType,
         requested_contractor_name: String(form.elements.contractorName.value).trim(),
         requested_quantity: Number(form.elements.quantity.value),
         requested_total_amount: Number(form.elements.totalAmount.value),
         requested_notes: String(form.elements.notes.value).trim()
       });
-      if (error?.code === "PGRST202") throw new Error("إجراء تكليف الصباغة والطباعة والخياطة غير موجود. شغّل أحدث نسخة من supabase/schema.sql.");
+      if (error?.code === "PGRST202") throw new Error("إجراء تسجيل أوامر التشغيل للبراند غير موجود. شغّل أحدث نسخة من supabase/schema.sql.");
       if (error) throw error;
       await refreshDashboard(session);
       window.factoryUI.toast("تم تسجيل التكليف وتحديث حالة الموديل.");
@@ -13127,11 +13248,33 @@ function bindBrandManufacturingActions(session) {
       const total = Math.round(quantity * unitPrice * 100) / 100;
       form.elements.invoiceTotal.value = total.toFixed(2);
       const cashPurchase = form.elements.paymentTerms.value === "cash";
+      const dueFields = form.querySelector("[data-fabric-due-field]");
+      const dueDateField = form.querySelector("[data-due-date-field]");
+      const dueDaysField = form.querySelector("[data-due-days-field]");
+      const fixedDueDate = form.elements.paymentDueMode.value === "date";
       form.elements.paidAmount.readOnly = cashPurchase;
       if (cashPurchase) form.elements.paidAmount.value = total.toFixed(2);
-      form.querySelector("[data-fabric-due-field]").hidden = cashPurchase;
-      form.elements.paymentDueDate.required = !cashPurchase;
-      if (cashPurchase) form.elements.paymentDueDate.value = "";
+      dueFields.hidden = cashPurchase;
+      dueDateField.hidden = !fixedDueDate;
+      dueDaysField.hidden = fixedDueDate;
+      form.elements.paymentDueDate.required = !cashPurchase && fixedDueDate;
+      form.elements.paymentDueDays.required = !cashPurchase && !fixedDueDate;
+      form.elements.paymentDueDate.min = form.elements.firstPaymentDate.value;
+      if (cashPurchase) {
+        form.elements.paymentDueDate.value = "";
+        form.elements.paymentDueDays.value = "";
+      } else if (fixedDueDate) {
+        form.elements.paymentDueDays.value = "";
+      } else {
+        form.elements.paymentDueDate.value = "";
+      }
+    };
+    const updateSupplierField = () => {
+      const isNewSupplier = form.elements.supplierSelect.value === "__new__";
+      const field = form.querySelector("[data-new-supplier-field]");
+      field.hidden = !isNewSupplier;
+      form.elements.newSupplierName.required = isNewSupplier;
+      if (!isNewSupplier) form.elements.newSupplierName.value = "";
     };
     form.elements.inventoryItemId.addEventListener("change", () => {
       const option = form.elements.inventoryItemId.selectedOptions[0];
@@ -13161,29 +13304,48 @@ function bindBrandManufacturingActions(session) {
       }
       updateInvoiceTotals();
     });
+    form.elements.paymentDueMode.addEventListener("change", updateInvoiceTotals);
+    form.elements.firstPaymentDate.addEventListener("change", updateInvoiceTotals);
+    form.elements.supplierSelect.addEventListener("change", updateSupplierField);
     updateInvoiceTotals();
+    updateSupplierField();
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
-      if (form.elements.paymentTerms.value === "credit" && !form.elements.paymentDueDate.value) {
+      const isCredit = form.elements.paymentTerms.value === "credit";
+      const dueMode = form.elements.paymentDueMode.value;
+      if (isCredit && dueMode === "date" && !form.elements.paymentDueDate.value) {
         window.factoryUI.toast("حدد تاريخ الدفعة القادمة للفاتورة الآجلة.", "error");
+        return;
+      }
+      if (isCredit && dueMode === "date" && form.elements.paymentDueDate.value <= form.elements.firstPaymentDate.value) {
+        window.factoryUI.toast("يجب أن يكون موعد الدفعة القادمة بعد تاريخ الدفعة الأولى.", "error");
+        return;
+      }
+      if (isCredit && dueMode === "days" && !Number(form.elements.paymentDueDays.value)) {
+        window.factoryUI.toast("أدخل عدد الأيام حتى موعد الدفعة القادمة.", "error");
         return;
       }
       const submit = form.querySelector('[type="submit"]');
       submit.disabled = true;
       try {
+        const supplierName = form.elements.supplierSelect.value === "__new__"
+          ? String(form.elements.newSupplierName.value).trim()
+          : form.elements.supplierSelect.value;
         const { error } = await supabaseClient.rpc("admin_record_factory_brand_fabric_purchase", {
           requested_inventory_item_id: form.elements.inventoryItemId.value || null,
           requested_fabric_name: String(form.elements.fabricName.value).trim(),
           requested_fabric_type: form.elements.fabricType.value,
           requested_color: String(form.elements.color.value).trim(),
-          requested_supplier_name: String(form.elements.supplierName.value).trim(),
+          requested_supplier_name: supplierName,
           requested_unit: String(form.elements.unit.value).trim(),
           requested_quantity: Number(form.elements.quantity.value),
           requested_package_count: Number(form.elements.packageCount.value) || 0,
           requested_unit_price: Number(form.elements.unitPrice.value),
           requested_paid_amount: Number(form.elements.paidAmount.value),
           requested_payment_terms: form.elements.paymentTerms.value,
-          requested_payment_due_date: form.elements.paymentDueDate.value || null,
+          requested_first_payment_date: form.elements.firstPaymentDate.value,
+          requested_payment_due_date: isCredit && dueMode === "date" ? form.elements.paymentDueDate.value : null,
+          requested_payment_due_in_days: isCredit && dueMode === "days" ? Number(form.elements.paymentDueDays.value) : null,
           requested_notes: String(form.elements.notes.value).trim()
         });
         if (error?.code === "PGRST202") throw new Error("إجراء تسجيل مشتريات قماش البراند غير موجود. شغّل أحدث نسخة من supabase/schema.sql.");
@@ -13205,7 +13367,8 @@ function bindBrandManufacturingActions(session) {
         requested_purchase_id: form.dataset.brandFabricPayment,
         requested_amount: Number(form.elements.amount.value),
         requested_payment_method: form.elements.paymentMethod.value,
-        requested_notes: String(form.elements.notes.value).trim()
+        requested_notes: String(form.elements.notes.value).trim(),
+        requested_paid_on: form.elements.paidOn.value
       });
       if (error?.code === "PGRST202") throw new Error("إجراء سداد مورد القماش غير موجود. شغّل أحدث نسخة من supabase/schema.sql.");
       if (error) throw error;

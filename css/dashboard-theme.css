@@ -2548,11 +2548,23 @@ body[data-dashboard-role] .brand-subnav {
   position: sticky;
   top: 14px;
   display: grid;
-  gap: 5px;
+  gap: 12px;
   padding: 10px;
   border: 1px solid var(--app-line);
   border-radius: 14px;
   background: #111a23;
+}
+
+body[data-dashboard-role] .brand-nav-group {
+  display: grid;
+  gap: 4px;
+}
+
+body[data-dashboard-role] .brand-nav-group > span {
+  padding: 7px 10px 3px;
+  color: #85b2a1;
+  font-size: 11px;
+  font-weight: 800;
 }
 
 body[data-dashboard-role] .brand-subnav a {
@@ -2618,6 +2630,96 @@ body[data-dashboard-role] .brand-inline-payment-form input[name="notes"] {
   flex-basis: 110px;
 }
 
+body[data-dashboard-role] .brand-due-inputs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+body[data-dashboard-role] .brand-profit-summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px 20px;
+  margin-bottom: 16px;
+}
+
+body[data-dashboard-role] .brand-profit-value {
+  font-weight: 800;
+}
+
+body[data-dashboard-role] .brand-profit-value.positive {
+  color: #23804d;
+}
+
+body[data-dashboard-role] .brand-profit-value.negative {
+  color: #b42318;
+}
+
+body[data-dashboard-role] .brand-chart-content {
+  display: grid;
+  gap: 10px;
+  width: 100%;
+}
+
+body[data-dashboard-role] .brand-chart-row {
+  display: grid;
+  grid-template-columns: minmax(110px, 180px) minmax(80px, 1fr) minmax(90px, 140px);
+  align-items: center;
+  gap: 10px;
+  color: var(--app-muted);
+  font-size: 13px;
+}
+
+body[data-dashboard-role] .brand-chart-row > strong {
+  color: var(--app-text);
+  text-align: end;
+}
+
+body[data-dashboard-role] .brand-chart-track {
+  height: 12px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: #e7ece9;
+}
+
+body[data-dashboard-role] .brand-chart-bar {
+  display: block;
+  height: 100%;
+  min-width: 0;
+  border-radius: inherit;
+  background: #25805d;
+}
+
+body[data-dashboard-role] .brand-chart-bar.revenue {
+  background: #2786c2;
+}
+
+body[data-dashboard-role] .brand-model-charts {
+  display: grid;
+  gap: 8px;
+}
+
+body[data-dashboard-role] .brand-model-chart {
+  padding: 12px;
+  border: 1px solid var(--app-line);
+  border-radius: 10px;
+}
+
+body[data-dashboard-role] .brand-model-chart summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  cursor: pointer;
+  font-weight: 700;
+}
+
+body[data-dashboard-role] .brand-model-chart .brand-chart-content {
+  margin-top: 14px;
+}
+
 @media (max-width: 850px) {
   body[data-dashboard-role] .brand-app-layout {
     grid-template-columns: minmax(0, 1fr);
@@ -2627,12 +2729,34 @@ body[data-dashboard-role] .brand-inline-payment-form input[name="notes"] {
     position: static;
     display: flex;
     overflow-x: auto;
+    align-items: flex-start;
+    gap: 12px;
+  }
+
+  body[data-dashboard-role] .brand-nav-group {
+    display: flex;
+    align-items: center;
     gap: 5px;
+    flex: 0 0 auto;
+  }
+
+  body[data-dashboard-role] .brand-nav-group > span {
+    white-space: nowrap;
   }
 
   body[data-dashboard-role] .brand-subnav a {
     flex: 0 0 auto;
     white-space: nowrap;
+  }
+
+  body[data-dashboard-role] .brand-chart-row {
+    grid-template-columns: minmax(85px, 120px) minmax(50px, 1fr) minmax(75px, 100px);
+    gap: 7px;
+    font-size: 11px;
+  }
+
+  body[data-dashboard-role] .brand-due-inputs {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
