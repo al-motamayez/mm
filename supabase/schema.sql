@@ -10960,9 +10960,9 @@ begin
   end loop;
 
   with recursive related_submissions(submission_id) as (
-    select id
-    from public.factory_worker_production_submissions
-    where order_id = any(related_order_ids)
+    select finished_goods.submission_id
+    from public.factory_finished_goods as finished_goods
+    where finished_goods.order_id = any(related_order_ids)
     union
     select child.id
     from public.factory_worker_production_submissions as child
