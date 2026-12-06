@@ -756,6 +756,17 @@ body[data-dashboard-role] .production-details-tabs [role="tab"][aria-selected="t
   color: #d8ffed;
 }
 
+body[data-dashboard-role="admin"] .compact-model-entry {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+}
+
+body[data-dashboard-role="admin"] .compact-model-entry .compact-model-item {
+  min-width: 0;
+}
+
 body[data-dashboard-role] .production-details-tabs {
   display: flex;
   flex-wrap: wrap;

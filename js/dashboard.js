@@ -2781,26 +2781,6 @@ function statDetailList(items, emptyMessage = "لا توجد تفاصيل مسج
     : `<p class="stat-detail-empty">${escapeHtml(emptyMessage)}</p>`;
 }
 
-function orderCanBeDeleted(item) {
-  const unstartedStageStatuses = new Set(["", "معلق", "قيد الانتظار", "بانتظار"]);
-  return Boolean(item)
-    && !item.archivedAt
-    && !item.workflowArchivedAt
-    && item.status === "قيد الانتظار"
-    && Number(item.paidAmount || 0) === 0
-    && Number(item.operationalExpenses || 0) === 0
-    && Number(item.deliveredPieces || 0) === 0
-    && !(item.deliveryHistory || []).length
-    && !(item.expenseEntries || []).length
-    && Number(item.completedPieces || 0) === 0
-    && Number(item.cut || 0) === 0
-    && Number(item.cuttingPlys || item.layerCount || 0) === 0
-    && !item.fabricId
-    && !item.fabric
-    && !item.cutterName
-    && unstartedStageStatuses.has(item.cuttingStageStatus || "");
-}
-
 function uniqueFactoryDeliveries(deliveries) {
   const seenIds = new Set();
   return deliveries.filter((delivery) => {
@@ -3594,6 +3574,7 @@ function modelStatusReviewView(data) {
       <div class="model-status-current"><span>الحالة الحالية</span>${statusTag(order.displayStatus || selectedStatus)}</div>
       <div class="model-status-control"><label><span>${isLocked ? "الحالة مقفلة" : "اختر الحالة التالية"}</span><select data-model-status="${escapeHtml(order.id)}"${isLocked ? " disabled" : ""}>${statusOptions(statuses, selectedStatus)}</select></label><span class="model-status-flow-arrow" aria-hidden="true">←</span><button class="button button-secondary" type="button" data-save-model-status="${escapeHtml(order.id)}"${isLocked ? " disabled" : ""} aria-label="حفظ الحالة الجديدة">تحديث</button></div>
       ${isLocked ? '<span class="order-delete-protected">لا يمكن تغيير حالة موديل بدأ تسليمه أو أُغلق.</span>' : '<span class="model-status-hint">يؤدي التحديث إلى نقل الموديل للقسم الموافق للحالة الجديدة.</span>'}
+      <div class="order-card-actions"><button class="row-action order-delete-action" type="button" data-action="delete-order" data-order-id="${escapeHtml(order.id)}">حذف نهائي</button></div>
     </article>`;
     }).join("")}</div>` : '<div class="empty-state">لا توجد موديلات لمراجعتها.</div>'}`;
 }
@@ -3912,7 +3893,7 @@ function clientDetailsView(client, data) {
     </dl>
     <h4 class="modal-subheading">توزيع المقاسات والألوان</h4>${modelSizeColorCardsMarkup(order)}
     ${cuttingDetailsMarkup({ ...order, fabricLines: cuttingStory?.fabric_lines || [] })}
-    ${!archived ? `<footer class="order-card-actions"><button class="row-action" type="button" data-add-model-expense="${escapeHtml(order.id)}">＋ إضافة مصروف</button><button class="row-action" type="button" data-edit-client-order="${escapeHtml(order.id)}">تعديل السعر أو بيانات الموديل</button>${locked ? '<span class="status">تم التسليم / مغلق</span>' : order.customerId ? `<button class="row-action" type="button" data-action="record-delivery" data-index="${index}"${order.quantity ? "" : " disabled"}>تسجيل تسليم</button><button class="row-action order-close-action" type="button" data-action="complete-handover" data-index="${index}"${order.quantity ? "" : " disabled"}>تسوية التسليم وإغلاق الطلب</button>` : ""}${orderCanBeDeleted(order) ? `<button class="row-action order-delete-action" type="button" data-action="delete-order" data-order-id="${escapeHtml(order.id)}">حذف الموديل</button>` : '<span class="order-delete-protected" title="لا يمكن حذف طلب له تسليمات أو مصروفات تشغيل أو مبالغ مسجلة">محمي بسجل مالي / مصروفات / تسليم</span>'}</footer>` : ""}
+    <footer class="order-card-actions">${!archived ? `<button class="row-action" type="button" data-add-model-expense="${escapeHtml(order.id)}">＋ إضافة مصروف</button><button class="row-action" type="button" data-edit-client-order="${escapeHtml(order.id)}">تعديل السعر أو بيانات الموديل</button>${locked ? '<span class="status">تم التسليم / مغلق</span>' : order.customerId ? `<button class="row-action" type="button" data-action="record-delivery" data-index="${index}"${order.quantity ? "" : " disabled"}>تسجيل تسليم</button><button class="row-action order-close-action" type="button" data-action="complete-handover" data-index="${index}"${order.quantity ? "" : " disabled"}>تسوية التسليم وإغلاق الطلب</button>` : ""}` : ""}<button class="row-action order-delete-action" type="button" data-action="delete-order" data-order-id="${escapeHtml(order.id)}">حذف نهائي</button></footer>
   </article>`;
   };
   const clientNotes = data.clientNotes.filter((note) => note.customerId === client.id);
@@ -4174,10 +4155,13 @@ function modelDetailsModalView(order, showPricingBreakdown = false) {
 function clientQuickDetailsModalView(client, data) {
   const summary = clientAccountSummary(client, data);
   const orders = summary.orders.slice(0, 8);
+  const archivedOrders = summary.archivedOrders;
   const waitingModels = clientWaitingModelSummary(client, summary.orders, data).models;
   const pipelineGroups = factoryOrderPipelineGroups(summary.orders)
     .filter((group) => group.key !== "unclassified" || group.orders.length);
   const quickTabId = escapeHtml(client.id);
+  const compactModelEntry = (order) =>
+    `<div class="compact-model-entry"><button type="button" class="compact-model-item" data-open-model-id="${escapeHtml(order.id)}"><strong>${escapeHtml(order.name || order.modelNumber || "موديل بدون اسم")}</strong><span>${new Intl.NumberFormat("ar-EG-u-nu-latn").format(order.quantity)} قطعة · ${money(order.pricePerPiece)}</span>${statusTag(order.displayStatus || order.status)}</button><button type="button" class="row-action order-delete-action" data-action="delete-order" data-order-id="${escapeHtml(order.id)}">حذف نهائي</button></div>`;
   return `<header class="modal-view-heading"><div><small>ملف العميل</small><h2 id="client-account-modal-title">${escapeHtml(client.name)}</h2><p>${escapeHtml(client.brand_name || "—")} · رقم العميل ${escapeHtml(client.client_number || "—")}</p></div></header>
     <div class="client-balance-primary"><span>${summary.deliveredDue > 0 ? "المستحق حسب حالة الطلب" : summary.creditBalance > 0 ? "الرصيد الدائن" : "المستحق حسب حالة الطلب"}</span><strong>${money(summary.deliveredDue > 0 ? summary.deliveredDue : summary.creditBalance)}</strong><small>${summary.deliveredDue > 0 ? "يشمل الطلبات الجاهزة للتسليم أو المسلّمة فقط" : summary.creditBalance > 0 ? "بعد تخصيص الدفعات للبضاعة تحت التسليم أولاً" : summary.hasUndeliveredGoods ? "لا يوجد مستحق حسب الحالة؛ المتبقي معروض في بضاعة تحت التسليم" : "لا يوجد مستحق حسب حالة الطلب حالياً"}</small></div>
     <div class="compact-detail-grid">
@@ -4193,10 +4177,14 @@ function clientQuickDetailsModalView(client, data) {
     ).join("")}</div>
     <div class="client-quick-tabs" role="tablist" aria-label="موديلات العميل">
       <button type="button" id="client-latest-tab-${quickTabId}" role="tab" aria-selected="true" aria-controls="client-latest-panel-${quickTabId}" data-client-quick-tab="latest">آخر الموديلات</button>
+      <button type="button" id="client-archived-tab-${quickTabId}" role="tab" aria-selected="false" aria-controls="client-archived-panel-${quickTabId}" data-client-quick-tab="archived">الموديلات المؤرشفة (${archivedOrders.length})</button>
       <button type="button" id="client-waiting-tab-${quickTabId}" role="tab" aria-selected="false" aria-controls="client-waiting-panel-${quickTabId}" data-client-quick-tab="waiting">قيد الانتظار (${waitingModels.length})</button>
     </div>
     <section id="client-latest-panel-${quickTabId}" role="tabpanel" aria-labelledby="client-latest-tab-${quickTabId}" data-client-quick-panel="latest">
-      ${orders.length ? `<div class="compact-model-list">${orders.map((order) => `<button type="button" class="compact-model-item" data-open-model-id="${escapeHtml(order.id)}"><strong>${escapeHtml(order.name || order.modelNumber || "موديل بدون اسم")}</strong><span>${new Intl.NumberFormat("ar-EG-u-nu-latn").format(order.quantity)} قطعة · ${money(order.pricePerPiece)}</span>${statusTag(order.displayStatus || order.status)}</button>`).join("")}</div>` : '<p class="empty-state">لا توجد موديلات حالية.</p>'}
+      ${orders.length ? `<div class="compact-model-list">${orders.map(compactModelEntry).join("")}</div>` : '<p class="empty-state">لا توجد موديلات حالية.</p>'}
+    </section>
+    <section id="client-archived-panel-${quickTabId}" role="tabpanel" aria-labelledby="client-archived-tab-${quickTabId}" data-client-quick-panel="archived" hidden>
+      ${archivedOrders.length ? `<div class="compact-model-list">${archivedOrders.map(compactModelEntry).join("")}</div>` : '<p class="empty-state">لا توجد موديلات مؤرشفة لهذا العميل.</p>'}
     </section>
     <section id="client-waiting-panel-${quickTabId}" role="tabpanel" aria-labelledby="client-waiting-tab-${quickTabId}" data-client-quick-panel="waiting" hidden>
       ${waitingModels.length ? `<div class="client-waiting-model-list">${waitingModels.map((model) => `<div class="client-waiting-model">${modelImageMarkup(model.image, `صورة الموديل ${model.name || ""}`, "client-waiting-thumbnail")}<div><strong>${escapeHtml(model.name || "موديل بدون اسم")}</strong><span>كود الموديل: ${escapeHtml(model.code || "—")}</span></div>${statusTag("قيد الانتظار")}</div>`).join("")}</div>` : '<p class="empty-state">لا توجد موديلات لم تُقص بعد.</p>'}
@@ -5583,7 +5571,7 @@ function adminView(data, accounts) {
       </div>
     </section>
     <div class="modal-backdrop" id="client-account-modal" hidden><section class="modal-card compact-view-modal" role="dialog" aria-modal="true" aria-labelledby="client-account-modal-title"><div class="modal-control-bar">    <div class="modal-control-group" hidden><button class="modal-control-button modal-control-back" type="button" data-back-client-view aria-label="رجوع إلى الشاشة السابقة" title="رجوع"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6"/><path d="M9 12h11"/></svg></button></div><button class="modal-control-button modal-control-close" type="button" data-close-client-view aria-label="إغلاق ملف العميل" title="إغلاق"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6L6 18"/><path d="M6 6l12 12"/></svg></button></div><div id="client-account-modal-content"></div></section></div>
-    <div class="modal-backdrop" id="model-details-modal" hidden><section class="modal-card compact-view-modal" role="dialog" aria-modal="true" aria-labelledby="model-details-title"><div class="modal-control-bar"><div class="modal-control-group"><button class="modal-control-button modal-control-back" type="button" data-back-model-view aria-label="رجوع إلى الشاشة السابقة" title="رجوع"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6"/><path d="M9 12h11"/></svg></button></div><button class="modal-control-button modal-control-close" type="button" data-close-model-view aria-label="إغلاق تفاصيل الموديل" title="إغلاق"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6L6 18"/><path d="M6 6l12 12"/></svg></button></div><div id="model-details-modal-content"></div><div class="form-actions"><button class="button button-secondary" type="button" data-print-model-details>طباعة الموديل</button><button class="button button-secondary" type="button" data-edit-model-from-details>تعديل الطلبية</button><button class="row-action order-delete-action" type="button" data-action="delete-order">حذف الطلبية</button><button class="row-action" type="button" data-close-model-view>إغلاق</button></div></section></div>
+    <div class="modal-backdrop" id="model-details-modal" hidden><section class="modal-card compact-view-modal" role="dialog" aria-modal="true" aria-labelledby="model-details-title"><div class="modal-control-bar"><div class="modal-control-group"><button class="modal-control-button modal-control-back" type="button" data-back-model-view aria-label="رجوع إلى الشاشة السابقة" title="رجوع"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6"/><path d="M9 12h11"/></svg></button></div><button class="modal-control-button modal-control-close" type="button" data-close-model-view aria-label="إغلاق تفاصيل الموديل" title="إغلاق"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6L6 18"/><path d="M6 6l12 12"/></svg></button></div><div id="model-details-modal-content"></div><div class="form-actions"><button class="button button-secondary" type="button" data-print-model-details>طباعة الموديل</button><button class="button button-secondary" type="button" data-edit-model-from-details>تعديل الطلبية</button><button class="row-action order-delete-action" type="button" data-action="delete-order">حذف نهائي</button><button class="row-action" type="button" data-close-model-view>إغلاق</button></div></section></div>
     `;
 }
 
@@ -14510,7 +14498,7 @@ function bindActions(session) {
         || Boolean(order.archivedAt);
       const deleteButton = modelDetailsModal.querySelector("[data-action='delete-order']");
       deleteButton.dataset.orderId = order.id;
-      deleteButton.hidden = session.role !== "admin" || !orderCanBeDeleted(order);
+      deleteButton.hidden = session.role !== "admin";
       clientModelReturnTrigger = previewButton;
       clientModelHasParentModal = Boolean(previewButton.closest("#client-account-modal"));
       modelDetailsModal.hidden = false;
