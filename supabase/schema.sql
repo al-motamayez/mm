@@ -454,6 +454,32 @@ where account.role = 'client'
   and account.status = 'active'
 on conflict (user_id) do nothing;
 
+do $$
+declare
+  internal_client_id uuid;
+begin
+  perform pg_advisory_xact_lock(hashtextextended('factory_brand_internal_client', 0));
+  select id
+    into internal_client_id
+  from public.factory_clients
+  where lower(trim(name)) = lower('براند المتميز')
+  order by created_at, id
+  limit 1
+  for update;
+
+  if internal_client_id is null then
+    insert into public.factory_clients (name, brand_name, notes)
+    values ('براند المتميز', 'براند المتميز', 'حساب العميل الداخلي لبراند المتميز')
+    returning id into internal_client_id;
+  else
+    update public.factory_clients
+    set brand_name = 'براند المتميز',
+        updated_at = now()
+    where id = internal_client_id;
+  end if;
+end;
+$$;
+
 create or replace function public.admin_link_factory_client_account(
   requested_customer_id uuid,
   requested_user_id uuid

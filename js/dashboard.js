@@ -3703,6 +3703,20 @@ function clientDetailsView(client, data) {
   const pendingClientModelRequests = clientModelRequests.filter((request) => request.status === "pending");
   const reviewedClientModelRequests = clientModelRequests.filter((request) => request.status !== "pending");
   const clientCuttingStories = (data.cuttingStories || []).filter((story) => story.customer_id === client.id);
+  const clientCuttingStoryRows = clientCuttingStories.map((story) => {
+    const statusLabel = story.archived_at
+      ? "مؤرشفة"
+      : story.status === "added_to_models"
+        ? "تم اعتمادها وإضافتها للموديلات"
+        : story.status === "sent_to_sewing"
+          ? "في انتظار الخياطة"
+          : story.status === "rejected"
+            ? "مرفوضة من الإدارة"
+            : "بانتظار قرار الإدارة";
+    const linkedOrderId = story.approved_order_id || story.source_order_id;
+    const hasLinkedOrder = linkedOrderId && data.models.some((order) => order.id === linkedOrderId);
+    return `<tr><td>${escapeHtml(story.model_name || story.model_number || "قصة بدون اسم")}</td><td>${escapeHtml(story.factory_model_code || story.model_number || "—")}</td><td>${new Intl.NumberFormat("ar-EG-u-nu-latn").format(story.total_pieces || 0)} قطعة</td><td>${escapeHtml(cuttingStorySizeSummary(story.size_data))}</td><td>${escapeHtml(story.fabric || "—")}</td><td>${statusTag(statusLabel)}</td><td>${formatDigitalDateTime(story.created_at)}</td><td>${productionDetailsButton("story", story)}${hasLinkedOrder ? ` <button class="row-action" type="button" data-open-model-id="${escapeHtml(linkedOrderId)}">فتح التشغيل</button>` : ""}</td></tr>`;
+  });
   const storyMatchesOrder = (story, order) =>
     story.source_order_id === order.id
     || story.approved_order_id === order.id
@@ -3962,6 +3976,10 @@ function clientDetailsView(client, data) {
     "يعرض هذا السجل سبب كل مصروف على العميل وقيمته وتاريخ إضافته.")}</section>
     <section class="client-detail-section"><header class="section-heading"><div><h2>الموديلات التي تم تسعيرها</h2><p>يُحتسب المطلوب المالي على الكمية التي تم تسليمها.</p></div><button class="button button-secondary" type="button" data-open-order-for-client="${escapeHtml(client.id)}">＋ إضافة موديل للعميل</button></header>${pricedOrders.length ? `<div class="order-cards">${pricedOrders.map((order) => orderCard(order)).join("")}</div>` : '<div class="empty-state">لا توجد موديلات مسعّرة في الفترة الحالية.</div>'}</section>
     <section class="client-detail-section"><header class="section-heading"><div><h2>موديلات لم تُسعّر بعد</h2><p>طلبات في القص أو مراحل التشغيل الأخرى.</p></div></header>${unpricedOrders.filter((order) => !waitingOrderIds.has(order.id)).length ? `<div class="order-cards">${unpricedOrders.filter((order) => !waitingOrderIds.has(order.id)).map((order) => orderCard(order)).join("")}</div>` : '<div class="empty-state">لا توجد موديلات بانتظار التسعير.</div>'}</section>
+    ${panel("سجل قصات العميل", clientCuttingStoryRows.length
+      ? table(["الموديل","كود الموديل","الكمية","المقاسات","القماش","الحالة","تاريخ القصة","التفاصيل"], clientCuttingStoryRows)
+      : '<div class="empty-state">لا توجد قصص قص مسجلة لهذا العميل.</div>',
+    "هذا السجل يعرض قصص مشرف القص قبل الاعتماد وبعده. القصة المعتمدة تظل مرتبطة بطلب التشغيل نفسه.") }
     <section class="client-detail-section">${panel("الموديلات المسلّمة", deliveries.length ? table(["الصورة","الموديل","كود الموديل","الكمية","سعر القطعة","القيمة المستحقة","المستلم","التاريخ"], deliveries.map((delivery) => { const order = clientOrdersById.get(delivery.order_id); return `<tr><td>${modelImageMarkup(order?.modelImageUrls || order?.modelImageUrl, `صورة ${order?.name || "الموديل"}`) || "—"}</td><td>${escapeHtml(order?.name || "طلب مؤرشف")}</td><td>${escapeHtml(order?.factoryModelCode || order?.clientModelCode || order?.modelNumber || "—")}</td><td>${new Intl.NumberFormat("ar-EG-u-nu-latn").format(delivery.quantity)} قطعة</td><td>${money(delivery.price_per_piece)}</td><td>${money(delivery.amount ?? Number(delivery.quantity || 0) * Number(delivery.price_per_piece || 0))}</td><td>${escapeHtml(delivery.recipient_name || "—")}</td><td>${formatDigitalDateTime(delivery.delivered_at)}</td></tr>`; })) : '<div class="empty-state">لا توجد تسليمات مسجلة لهذا العميل.</div>')}</section>
     <section class="client-detail-section">${panel("سجل القماش الداخل للعميل", clientFabrics.length ? table(["القماش / اللون","المتاح","الحركة","الكمية","التاريخ"], clientFabricTransactions.map((transaction) => { const fabric = clientFabrics.find((item) => item.id === transaction.fabric_id); return `<tr><td>${escapeHtml(fabric?.name || "—")} · ${escapeHtml(fabric?.color_name || "لون غير مسمى")}</td><td>${new Intl.NumberFormat("ar-EG-u-nu-latn", { maximumFractionDigits: 3 }).format(fabric?.quantity_available || 0)} ${escapeHtml(fabric?.unit || "")}</td><td>${escapeHtml(transaction.transaction_type)}</td><td>${new Intl.NumberFormat("ar-EG-u-nu-latn", { maximumFractionDigits: 3 }).format(transaction.quantity)} ${escapeHtml(fabric?.unit || "")}</td><td><time class="fabric-history-datetime digital-date-time" datetime="${escapeHtml(transaction.created_at || "")}">${formatDigitalDateTime(transaction.created_at)}</time></td></tr>`; })) : '<div class="empty-state">لا يوجد قماش مرتبط بهذا العميل.</div>')}</section>
     <section class="client-detail-section">${panel("ملاحظات وتنبيهات خاصة بالعميل", `${clientNotes.length ? `<div class="client-note-list">${clientNotes.map((note) => `<article><p>${escapeHtml(note.note || "")}</p><time>${formatDateTime(note._createdAt || note.created_at)}</time></article>`).join("")}</div>` : '<div class="empty-state">لا توجد ملاحظات مسجلة.</div>'}<form class="client-note-form" data-client-note="${escapeHtml(client.id)}"><label for="client-note-${escapeHtml(client.id)}">إضافة ملاحظة أو تنبيه</label><textarea id="client-note-${escapeHtml(client.id)}" name="note" rows="3" required></textarea><button class="button button-secondary" type="submit">حفظ الملاحظة</button></form>`)}</section>
@@ -5043,6 +5061,10 @@ function brandSizeSummary(sizeBreakdown) {
 
 function brandManufacturingView(data) {
   const cashTransactions = data.brandCashTransactions;
+  const brandClient = (data.clients || []).find((client) =>
+    client.name?.trim() === "براند المتميز" || client.brand_name?.trim() === "براند المتميز");
+  const externalBrandCuttingStories = (data.cuttingStories || [])
+    .filter((story) => story.customer_id === brandClient?.id);
   const todayDateString = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
   const cashBalance = cashTransactions.reduce((sum, entry) =>
     sum + (entry.direction === "income" ? 1 : -1) * Number(entry.amount), 0);
@@ -5138,6 +5160,27 @@ function brandManufacturingView(data) {
     const component = data.brandModelComponents.find((entry) => entry.id === record.component_id);
     return `<tr><td>${escapeHtml(model?.model_name || "موديل محذوف")}</td><td>${escapeHtml(component?.component_name || "—")}</td><td>${new Intl.NumberFormat("ar-EG-u-nu-latn").format(record.quantity)}</td><td>${escapeHtml(brandSizeSummary(record.size_breakdown))}</td><td>${escapeHtml(fabric?.name || "قماش محذوف")}</td><td>${new Intl.NumberFormat("ar-EG-u-nu-latn", { maximumFractionDigits: 3 }).format(record.fabric_quantity)} ${escapeHtml(fabric?.unit || "")}</td><td>${escapeHtml(record.cutter_name)}</td><td>${escapeHtml(record.notes || "—")}</td><td>${formatDateTime(record.created_at)}</td></tr>`;
   });
+  const externalBrandCuttingStoryRows = externalBrandCuttingStories.map((story) => {
+    const statusLabel = story.archived_at
+      ? "مؤرشفة"
+      : story.status === "added_to_models"
+        ? "تم اعتمادها وإضافتها للموديلات"
+        : story.status === "sent_to_sewing"
+          ? "في انتظار الخياطة"
+          : story.status === "rejected"
+            ? "مرفوضة من الإدارة"
+            : "بانتظار قرار الإدارة";
+    const linkedOrderId = story.approved_order_id || story.source_order_id;
+    const hasLinkedOrder = linkedOrderId && data.models.some((order) => order.id === linkedOrderId);
+    return `<tr><td>${escapeHtml(story.model_name || story.model_number || "قصة بدون اسم")}</td><td>${escapeHtml(story.factory_model_code || story.model_number || "—")}</td><td>${new Intl.NumberFormat("ar-EG-u-nu-latn").format(story.total_pieces || 0)} قطعة</td><td>${escapeHtml(cuttingStorySizeSummary(story.size_data))}</td><td>${escapeHtml(story.fabric || "—")}</td><td>${escapeHtml(story.submitted_by_name || "—")}</td><td>${statusTag(statusLabel)}</td><td>${formatDigitalDateTime(story.created_at)}</td><td>${productionDetailsButton("story", story)}${hasLinkedOrder ? ` <button class="row-action" type="button" data-open-model-id="${escapeHtml(linkedOrderId)}">فتح التشغيل</button>` : ""}</td></tr>`;
+  });
+  const externalBrandCuttingStoryPanel = panel(
+    "قصات العميل الداخلي من شاشة مشرف القص",
+    externalBrandCuttingStoryRows.length
+      ? table(["الموديل","كود الموديل","الكمية","المقاسات","القماش","مشرف القص","الحالة","التاريخ","التفاصيل"], externalBrandCuttingStoryRows)
+      : '<div class="empty-state">لا توجد قصات مسجلة لعميل براند المتميز من شاشة مشرف القص.</div>',
+    "تُعرض القصص من سجل القص الأصلي المرتبط بملف العميل، ولا تُنسخ إلى مخزون البراند أو تخصم القماش مرة ثانية."
+  );
   const statusOptions = (selected) => Object.entries(BRAND_PRODUCTION_STATUSES)
     .map(([value, label]) => `<option value="${value}"${selected === value ? " selected" : ""}>${label}</option>`)
     .join("");
@@ -5281,6 +5324,9 @@ function brandManufacturingView(data) {
     <button class="row-action order-delete-action" type="button" data-remove-purchase-line>حذف</button>
   </div>`;
   const modelPage = `<section class="brand-page" data-brand-page="models">
+    ${panel("حساب العميل المرتبط", brandClient
+      ? `<p>قصات البراند والعملاء والتشغيل مرتبطة بحساب العميل الرسمي <strong>${escapeHtml(brandClient.name)}</strong>.</p><button class="button button-secondary" type="button" data-open-client-details="${escapeHtml(brandClient.id)}">فتح ملف عميل براند المتميز</button>`
+      : '<p class="empty-state">لم يُنشأ حساب العميل الرسمي بعد. طبّق تحديث supabase/schema.sql لإنشائه وإتاحته لمشرف القص.</p>')}
     ${panel("إضافة موديل جديد للبراند", `<form class="form-grid brand-form" data-brand-model-form>
       <label class="field"><span>اسم الموديل</span><input name="modelName" maxlength="160" required></label>
       <label class="field"><span>كود الموديل</span><input value="يُنشأ آلياً من تسلسل أكواد المصنع" readonly></label>
@@ -5294,13 +5340,16 @@ function brandManufacturingView(data) {
       <div class="form-actions"><button class="button button-primary" type="submit">حفظ الموديل</button></div>
     </form>`, "يسجل الموديل بالكود والاسم فقط. يمكن إضافة تفصيلتين هنا أو لاحقاً من سجل الموديل.")}
     ${panel("سجل الموديلات والتفصيلات", table(["الموديل","الكود","التفصيلات","العدد المشترك","الحالة","المكلّف الحالي","إضافة تفصيلة","تاريخ التسجيل"], modelHistoryRows))}
+    ${externalBrandCuttingStoryPanel}
   </section>`;
   const cuttingPage = `<section class="brand-page" data-brand-page="cutting">
     ${panel("توجيه التفصيلة للقص", `<form class="form-grid brand-form" data-brand-cutting-form><label class="field"><span>الموديل</span><select name="modelId" required><option value="">اختر موديل البراند</option>${modelOptions}</select></label><label class="field"><span>التفصيلة</span><select name="componentId" required><option value="">اختر الموديل أولاً</option>${componentOptions}</select></label><label class="field"><span>عدد الإنتاج المشترك للموديل</span><input name="productionQuantity" type="number" min="1" max="1000000" step="1" required></label><label class="field"><span>قماش البراند</span><select name="fabricItemId" required><option value="">اختر خامة قماش مسجلة</option>${fabricOptions.join("")}</select></label><label class="field"><span>عدد القطع المقصوصة لهذه التفصيلة</span><input name="quantity" type="number" min="1" step="1" required></label><label class="field"><span data-brand-fabric-unit>كمية القماش المستهلكة</span><input name="fabricQuantity" type="number" min="0.001" step="0.001" required></label><label class="field"><span>اسم القصّاص</span><input name="cutterName" maxlength="120" required></label><div class="field wide"><span>تفصيل الكميات حسب المقاس (يجب أن يساوي مجموعها عدد قص التفصيلة)</span><div class="brand-size-list" data-brand-size-list>${sizeRow}</div><button class="row-action" type="button" data-add-brand-size>＋ إضافة مقاس</button></div><label class="field wide"><span>ملاحظات</span><input name="notes" maxlength="500"></label><div class="form-actions"><button class="button button-primary" type="submit">تسجيل القص وخصم القماش</button></div></form>`, "التفصيلتان تشتركان في العدد الأساسي للموديل، وتُسجل كمية وقماش كل تفصيلة على حدة.")}
     ${panel("سجل القصات حسب التفصيلة", table(["الموديل","التفصيلة","الكمية","المقاسات","نوع القماش","المستهلك","القصّاص","ملاحظات","التاريخ"], cutRows))}
+    ${externalBrandCuttingStoryPanel}
   </section>`;
   const trackingPage = `<section class="brand-page" data-brand-page="tracking">
     ${panel("حالة ومسار كل موديل", table(["الموديل","الكمية","الحالة الحالية","المكلّف الحالي","تحديث المسار"], statusRows))}
+    ${externalBrandCuttingStoryPanel}
   </section>`;
   const processPage = (processType, processLabel) => `<section class="brand-page" data-brand-page="${processType}">
     ${panel(`أوامر ${processLabel}`, `<form class="form-grid brand-form" data-brand-assignment-form data-process-type="${processType}"><label class="field"><span>الموديل</span><select name="modelId" required><option value="">اختر الموديل</option>${modelOptions}</select></label><label class="field"><span>اسم الجهة / المكلّف</span><input name="contractorName" maxlength="160" required></label><label class="field"><span>الكمية المسندة</span><input name="quantity" type="number" min="1" step="1" required></label><label class="field"><span>إجمالي المستحق (ج.م)</span><input name="totalAmount" type="number" min="0.01" step="0.01" required></label><label class="field wide"><span>ملاحظات</span><input name="notes" maxlength="500"></label><div class="form-actions"><button class="button button-primary" type="submit">تسجيل أمر ${processLabel}</button></div></form>`, "يسجل المستحق على الموديل مع متابعة المدفوع والمتبقي.")}
@@ -5385,7 +5434,7 @@ function brandManufacturingView(data) {
     ${panel("حالة تحويلات الخياطة", table(["التاريخ","المبلغ","البيان","الحالة"], transferRows))}
   </section>`;
   return `<section id="brand-manufacturing" class="dashboard-section brand-manufacturing">
-    <header class="brand-app-header"><div class="brand-app-identity"><img src="../assets/al-motamayez-logo.png" alt="AL-MOTAMAYEZ"><div><strong>براند المتميز</strong><small>التصنيع الداخلي · مساحة مستقلة</small></div></div><div class="brand-app-summary"><span>الرصيد <strong>${money(cashBalance)}</strong></span><span>المتاح <strong>${money(availableBalance)}</strong></span><span>قيمة المخزون <strong>${money(inventoryValue)}</strong></span></div><a class="button button-secondary brand-return-button" href="#dashboard" data-return-factory-dashboard>↩ العودة إلى التشغيل</a></header>
+    <header class="brand-app-header"><div class="brand-app-identity"><img src="../assets/al-motamayez-logo.png" alt="AL-MOTAMAYEZ"><div><strong>براند المتميز</strong><small>التصنيع الداخلي · مساحة مستقلة</small>${brandClient ? `<button class="row-action" type="button" data-open-client-details="${escapeHtml(brandClient.id)}">حساب العميل الرسمي</button>` : ""}</div></div><div class="brand-app-summary"><span>الرصيد <strong>${money(cashBalance)}</strong></span><span>المتاح <strong>${money(availableBalance)}</strong></span><span>قيمة المخزون <strong>${money(inventoryValue)}</strong></span></div><a class="button button-secondary brand-return-button" href="#dashboard" data-return-factory-dashboard>↩ العودة إلى التشغيل</a></header>
     ${dueFabricAlerts.length ? `<div class="brand-payment-alerts" role="status">${dueFabricAlerts}</div>` : ""}
     <div class="brand-app-layout"><nav class="brand-subnav" aria-label="أقسام براند المتميز">${brandNavGroups.map((group) => `<div class="brand-nav-group"><span>${escapeHtml(group.label)}</span>${group.links.map(([key, label]) => `<a href="#brand-manufacturing/${key}" data-brand-tab="${key}"${activeBrandTab === key ? ' aria-current="page"' : ""}>${escapeHtml(label)}</a>`).join("")}</div>`).join("")}</nav>
     <div class="brand-app-content">${modelPage}${cuttingPage}${trackingPage}${printingPage}${eyeletPage}${sewingPage}${embroideryPage}${fabricPurchasePage}${fabricStockPage}${suppliesPage}${suppliersPage}${pricingPage}${liquidityPage}</div></div>
