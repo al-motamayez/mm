@@ -9100,9 +9100,15 @@ begin
     raise exception 'Choose a valid garment component for this cutting story.';
   end if;
   if requested_set_component <> 'whole'
-     and (source_model.id is null
-       or source_model.model_type <> 'set'
-       or source_model.cutting_mode <> 'separate') then
+     and not (
+       (source_model.id is not null
+         and source_model.model_type = 'set'
+         and source_model.cutting_mode = 'separate')
+       or (requested_separate_set_group
+         and requested_source_order_id is null
+         and requested_catalog_model_id is null
+         and requested_cutting_request_id is null)
+     ) then
     raise exception 'Separate component cutting is only available for separate-cut set models.';
   end if;
   if requested_catalog_model_id is not null then
@@ -9607,26 +9613,29 @@ begin
      or story.approved_order_id is not null
      or story.archived_at is not null
      or story.customer_id is null
-     or story.source_order_id is null
      or story.catalog_model_id is not null then
     raise exception 'The pending set cutting story is unavailable for completion.';
   end if;
 
-  select *
-    into source_model
-  from public.orders
-  where id = story.source_order_id
-    and customer_id = story.customer_id
-  for key share;
-  if not found
-     or source_model.archived_at is not null
-     or source_model.workflow_archived_at is not null
-     or source_model.model_type <> 'set'
-     or source_model.cutting_mode <> 'separate' then
-    raise exception 'Only an active, separately cut set model can continue this story.';
+  component_data := coalesce(story.component_cutting_data, '{}'::jsonb);
+  if story.source_order_id is not null then
+    select *
+      into source_model
+    from public.orders
+    where id = story.source_order_id
+      and customer_id = story.customer_id
+    for key share;
+    if not found
+       or source_model.archived_at is not null
+       or source_model.workflow_archived_at is not null
+       or source_model.model_type <> 'set'
+       or source_model.cutting_mode <> 'separate' then
+      raise exception 'Only an active, separately cut set model can continue this story.';
+    end if;
+  elsif story.set_component not in ('tshirt', 'pants') then
+    raise exception 'A new separate-cut set story must begin with either its T-shirt or pants component.';
   end if;
 
-  component_data := coalesce(story.component_cutting_data, '{}'::jsonb);
   tshirt_quantity := greatest(coalesce((component_data -> 'tshirt' ->> 'total_pieces')::integer, 0), 0);
   pants_quantity := greatest(coalesce((component_data -> 'pants' ->> 'total_pieces')::integer, 0), 0);
   if tshirt_quantity = 0 and pants_quantity = 0
@@ -9907,6 +9916,12 @@ begin
     resolved_model_serial := source_model.model_serial;
     resolved_model_type := source_model.model_type;
     resolved_cutting_mode := source_model.cutting_mode;
+  elsif story.catalog_model_id is null
+     and (story.set_component in ('tshirt', 'pants')
+       or story.component_cutting_data ? 'tshirt'
+       or story.component_cutting_data ? 'pants') then
+    resolved_model_type := 'set';
+    resolved_cutting_mode := 'separate';
   end if;
   if story.catalog_model_id is not null then
     select * into catalog_model

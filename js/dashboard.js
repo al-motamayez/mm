@@ -6133,8 +6133,9 @@ function cuttingSubmissionFormMarkup(data) {
     .filter(({ story, sourceOrder, tshirtQuantity, pantsQuantity }) =>
       story.status === "pending"
       && !story.archived_at
-      && sourceOrder?.modelType === "set"
-      && sourceOrder.cuttingMode === "separate"
+      && ((sourceOrder?.modelType === "set" && sourceOrder.cuttingMode === "separate")
+        || (!story.source_order_id && !story.catalog_model_id
+          && ["tshirt", "pants"].includes(story.set_component)))
       && (tshirtQuantity > 0) !== (pantsQuantity > 0))
     .map(({ story, tshirtQuantity }) => {
       const missingComponent = tshirtQuantity > 0 ? "pants" : "tshirt";
@@ -6162,12 +6163,12 @@ function cuttingSubmissionFormMarkup(data) {
           <option value="whole_shared">3 - تيشيرت + بنطلون (نفس الفرشة / معاً)</option>
           <option value="separate_continue">4 - تيشيرت + بنطلون (قصة وخامة مختلفة)</option>
         </select></label>
-        <label class="field wide" data-cutting-component-field hidden><span>الجزء الجاري قصه الآن</span><select name="currentSetComponent">
+        <label class="field wide" data-cutting-component-field hidden><span data-cutting-component-label>الجزء الجاري قصه الآن</span><select name="currentSetComponent">
           <option value="">اختر القطعة الحالية</option>
           <option value="tshirt">تيشيرت</option>
           <option value="pants">بنطلون</option>
-        </select><small>عند استكمال موديل مسجل، اختر الجزء الناقص فقط؛ لن يُنشأ موديل جديد ولن يُضاف العدد مرتين.</small></label>
-        <label class="field wide" data-cutting-choice4 hidden><span>اختر الموديل الموجود لاستكمال الجزء الناقص</span><select name="continuationTarget"><option value="">اختر موديل ترنج مسجل بجزء ناقص</option>${continuationOptions}</select><small>سيتم دمج الجزء المكمل في القصة أو الموديل الموجود دون إنشاء قصة أو طقم جديد.</small></label>
+        </select><small data-cutting-component-hint>في أول جزء للطقم، اختر التيشيرت أو البنطلون الآن. عند تسجيل الجزء الثاني سيُحدد الجزء الناقص تلقائياً.</small></label>
+        <label class="field wide" data-cutting-choice4 hidden><span>بدء طقم منفصل أو استكمال قصة موجودة</span><select name="continuationTarget"><option value="">اختر بدء طقم جديد أو قصة مسجلة</option><option value="new">بدء طقم منفصل جديد - تسجيل الجزء الأول</option>${continuationOptions}</select><small>لأول جزء اختر بدء طقم جديد وحدد التيشيرت أو البنطلون. عند تسجيل الجزء الثاني اختر القصة المسجلة وسيحدد النظام الجزء الناقص تلقائياً.</small></label>
         <label class="field"><span>مصدر القماش</span><select name="fabricType" data-cutting-fabric-type required>${cuttingFabricTypeOptions(data.fabrics, "")}</select><small>اختر خامة من المخزن أو خامة خارجية غير مسجلة.</small></label>
         <div class="field wide" data-cutting-fabric-lines></div>
         <button class="row-action wide" type="button" data-add-cutting-fabric-line>＋ إضافة لون / توب</button>
@@ -11114,17 +11115,24 @@ function bindCuttingActions(session) {
     const cuttingChoiceSelect = submitForm.elements.cuttingChoice;
     const choice4Field = submitForm.querySelector("[data-cutting-choice4]");
     const componentField = submitForm.querySelector("[data-cutting-component-field]");
+    const componentLabel = submitForm.querySelector("[data-cutting-component-label]");
+    const componentHint = submitForm.querySelector("[data-cutting-component-hint]");
     const currentComponentSelect = submitForm.elements.currentSetComponent;
     const continuationTargetSelect = submitForm.elements.continuationTarget;
+    const isInitialSeparateSet = () =>
+      cuttingChoiceSelect.value === "separate_continue"
+      && !repeatModelSelect.value
+      && continuationTargetSelect.value === "new";
     const syncContinuationComponentOptions = () => {
       const targetOption = continuationTargetSelect.selectedOptions[0];
       const expectedComponent = targetOption?.dataset.setComponent || "";
       [...currentComponentSelect.options].forEach((option) => {
         option.disabled = Boolean(option.value && expectedComponent && option.value !== expectedComponent);
       });
+      if (expectedComponent) currentComponentSelect.value = expectedComponent;
     };
     const openSelectedSetContinuation = () => {
-      if (cuttingChoiceSelect.value !== "separate_continue") return;
+      if (cuttingChoiceSelect.value !== "separate_continue" || isInitialSeparateSet()) return;
       const target = continuationTargetSelect.value;
       const selectedComponent = currentComponentSelect.value;
       if (!target || !selectedComponent) return;
@@ -11149,28 +11157,40 @@ function bindCuttingActions(session) {
       const choice = cuttingChoiceSelect.value;
       const sourceModel = selectedSourceModel();
       const separateSet = sourceModel?.modelType === "set" && sourceModel.cuttingMode === "separate";
+      if (choice === "separate_continue" && !repeatModelSelect.value && !continuationTargetSelect.value) {
+        continuationTargetSelect.value = "new";
+      }
+      const initialSeparateSet = isInitialSeparateSet();
       choice4Field.hidden = choice !== "separate_continue";
       componentField.hidden = choice !== "separate_continue"
         && !(separateSet && ["tshirt", "pants"].includes(choice));
+      componentLabel.textContent = initialSeparateSet ? "الجزء الأول الذي يتم قصه الآن" : "الجزء الجاري قصه الآن";
+      componentHint.textContent = initialSeparateSet
+        ? "سجّل الجزء الأول مرة واحدة؛ عند إضافة الجزء الثاني سيُحدد النظام الجزء الناقص تلقائياً."
+        : "عند استكمال موديل مسجل، يُحدد الجزء الناقص تلقائياً دون إنشاء موديل أو طقم جديد.";
+      currentComponentSelect.required = initialSeparateSet;
       submitForm.querySelector('[type="submit"]').textContent = choice === "separate_continue"
-        ? "فتح استكمال الجزء المحدد"
+        ? initialSeparateSet
+          ? session.role === "admin" ? "حفظ القصة" : "إرسال القصة للإدارة"
+          : "فتح استكمال الجزء المحدد"
         : session.role === "admin" ? "حفظ القصة" : "إرسال القصة للإدارة";
-      if (separateSet && (choice === "tshirt" || choice === "pants")) {
+      if (initialSeparateSet) {
+        submitForm.elements.setComponent.value = currentComponentSelect.value || "whole";
+      } else if (separateSet && (choice === "tshirt" || choice === "pants")) {
         submitForm.elements.setComponent.value = choice;
         currentComponentSelect.value = choice;
-      } else if (choice === "separate_continue") {
-        currentComponentSelect.value = "";
       } else {
         submitForm.elements.setComponent.value = "whole";
-        currentComponentSelect.value = "";
+        if (choice !== "separate_continue") currentComponentSelect.value = "";
       }
       submitForm.elements.separateSetGroup.value =
-        separateSet && ["tshirt", "pants", "separate_continue"].includes(choice) ? "true" : "";
+        initialSeparateSet || (separateSet && ["tshirt", "pants", "separate_continue"].includes(choice)) ? "true" : "";
       syncContinuationComponentOptions();
     };
     cuttingChoiceSelect.addEventListener("change", updateCuttingChoice);
     continuationTargetSelect.addEventListener("change", () => {
       syncContinuationComponentOptions();
+      updateCuttingChoice();
       openSelectedSetContinuation();
     });
     currentComponentSelect.addEventListener("change", () => {
@@ -11183,6 +11203,10 @@ function bindCuttingActions(session) {
         if (separateSet) submitForm.elements.setComponent.value = selectedComponent;
         return;
       }
+      if (isInitialSeparateSet()) {
+        submitForm.elements.setComponent.value = selectedComponent;
+        return;
+      }
       openSelectedSetContinuation();
     });
     updateCuttingChoice();
@@ -11191,12 +11215,21 @@ function bindCuttingActions(session) {
       const sourceModel = selectedSourceModel();
       const separateSet = sourceModel?.modelType === "set" && sourceModel.cuttingMode === "separate";
       if (submitForm.elements.cuttingChoice.value === "separate_continue") {
-        if (!continuationTargetSelect.value || !currentComponentSelect.value) {
-          window.factoryUI.toast("اختر الموديل الموجود والجزء الناقص أولاً.", "error");
+        if (isInitialSeparateSet()) {
+          if (!["tshirt", "pants"].includes(currentComponentSelect.value)) {
+            window.factoryUI.toast("اختر الجزء الأول من الطقم: التيشيرت أو البنطلون.", "error");
+            return;
+          }
+          submitForm.elements.setComponent.value = currentComponentSelect.value;
+          submitForm.elements.separateSetGroup.value = "true";
+        } else {
+          if (!continuationTargetSelect.value) {
+            window.factoryUI.toast("اختر قصة مسجلة لاستكمال الجزء الناقص.", "error");
+            return;
+          }
+          openSelectedSetContinuation();
           return;
         }
-        openSelectedSetContinuation();
-        return;
       }
       if (separateSet && submitForm.elements.cuttingChoice.value === "whole_shared") {
         window.factoryUI.toast("هذا الترنج مُسجل بقصتين منفصلتين؛ اختر التيشيرت أو البنطلون للفرشة الحالية.", "error");
