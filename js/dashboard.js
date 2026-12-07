@@ -11152,7 +11152,9 @@ function bindCuttingActions(session) {
       choice4Field.hidden = choice !== "separate_continue";
       componentField.hidden = choice !== "separate_continue"
         && !(separateSet && ["tshirt", "pants"].includes(choice));
-      submitForm.querySelector('[type="submit"]').hidden = choice === "separate_continue";
+      submitForm.querySelector('[type="submit"]').textContent = choice === "separate_continue"
+        ? "فتح استكمال الجزء المحدد"
+        : session.role === "admin" ? "حفظ القصة" : "إرسال القصة للإدارة";
       if (separateSet && (choice === "tshirt" || choice === "pants")) {
         submitForm.elements.setComponent.value = choice;
         currentComponentSelect.value = choice;
@@ -11189,7 +11191,11 @@ function bindCuttingActions(session) {
       const sourceModel = selectedSourceModel();
       const separateSet = sourceModel?.modelType === "set" && sourceModel.cuttingMode === "separate";
       if (submitForm.elements.cuttingChoice.value === "separate_continue") {
-        window.factoryUI.toast("اختر الموديل الموجود والجزء الناقص لبدء استكمال القصة من القائمة المخصصة.", "error");
+        if (!continuationTargetSelect.value || !currentComponentSelect.value) {
+          window.factoryUI.toast("اختر الموديل الموجود والجزء الناقص أولاً.", "error");
+          return;
+        }
+        openSelectedSetContinuation();
         return;
       }
       if (separateSet && submitForm.elements.cuttingChoice.value === "whole_shared") {

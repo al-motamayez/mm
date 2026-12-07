@@ -201,7 +201,22 @@ input:focus, select:focus { border-color: #5e9b83; box-shadow: 0 0 0 3px #5e9b83
 .order-compact-row.production-compact-card { grid-column: 1 / -1; grid-template-columns: minmax(0, 1fr) auto; }
 .order-compact-row.production-compact-card > .row-action { grid-column: auto; justify-self: start; }
 .order-compact-row.production-compact-card > .order-card-actions { grid-column: 1 / -1; margin: 0; padding-top: 8px; }
-.production-editor-modal-card { width: min(1000px, 100%); max-height: min(92vh, 900px); }
+.production-editor-modal-card { width: min(1000px, 100%); max-height: min(92vh, 900px); max-height: min(92dvh, 900px); }
+.modal-card.order-modal-card, .modal-card.production-editor-modal-card { display: flex; flex-direction: column; overflow: hidden; }
+.order-modal-card > #model-form,
+.production-editor-modal-card > .set-component-cutting-form,
+.production-editor-modal-card > .pending-set-component-cutting-form { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.order-modal-card > #model-form > .form-actions,
+.production-editor-modal-card .set-component-cutting-form > .form-actions,
+.production-editor-modal-card .pending-set-component-cutting-form > .form-actions {
+  position: sticky;
+  z-index: 2;
+  bottom: 0;
+  margin: 0 -6px -6px;
+  padding: 10px 6px 6px;
+  border-top: 1px solid var(--app-line, var(--line));
+  background: var(--app-surface, var(--white));
+}
 .production-editor-modal-card > h2 { margin: 0 0 16px; color: var(--green-dark); font-size: 18px; }
 .production-editor-modal-card .cutting-finish-form { display: grid; gap: 12px; }
 .production-editor-modal-card .sewing-editor-form { display: grid; gap: 10px; }
@@ -926,6 +941,15 @@ body.login-page .page-footer {
 .cutting-submit-form .form-section-grid .field { gap: 6px; }
 .cutting-submit-form .form-section-grid .field input,
 .cutting-submit-form .form-section-grid .field select { min-height: 40px; }
+.cutting-submit-form > .form-actions {
+  position: sticky;
+  z-index: 5;
+  bottom: 0;
+  margin: 0 -12px -12px;
+  padding: 10px 12px;
+  border-top: 1px solid var(--app-line, var(--line));
+  background: var(--app-surface, #f5f7f4);
+}
 .cutting-fabric-line { display: grid; grid-template-columns: minmax(0, 1fr) minmax(120px, .6fr) auto; align-items: end; gap: 10px; padding: 10px; border: 1px solid var(--line); border-radius: 9px; background: #fcfdfb; }
 .cutting-fabric-line-external { grid-template-columns: minmax(0, 1fr) minmax(120px, .6fr) minmax(100px, .5fr) auto; }
 .cutting-fabric-line .field { display: grid; min-width: 0; gap: 6px; }
